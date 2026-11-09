@@ -24,6 +24,7 @@
 #include "hooks.h"
 #include "logger.h"
 #include "passwd.h"
+#include "models.h"
 #include "util.h"
 
 #ifndef AWTK_RES_ROOT
@@ -50,7 +51,9 @@
 #define PAGE_SETTINGS  3
 #define PAGE_ADVANCED  4
 #define PAGE_WARN      5   /* 休息前倒计时提醒（右下角小窗里的一页） */
-#define PAGE_NR        6
+#define PAGE_PRESETS   6   /* 常用接口预置列表 */
+#define PAGE_MODELS    7   /* 从接口拉回来的模型列表 */
+#define PAGE_NR        8
 
 #define MARGIN         18
 #define BTN_W          104
@@ -134,6 +137,7 @@ static widget_t *g_aKeyLabel,  *g_aKeyEdit;
 static widget_t *g_aPw1Label, *g_aPw1Edit, *g_aPw2Label, *g_aPw2Edit;
 static widget_t *g_aDataLabel, *g_aPwNote;
 static widget_t *g_aBtnBack, *g_aBtnData, *g_aBtnSave;
+static widget_t *g_aBtnPresets, *g_aBtnModels;   /* 常用接口 / 获取模型 */
 
 
 /* ---------------- Win32 侧状态 ---------------- */
@@ -774,6 +778,8 @@ static ret_t OnSettingsDefault(void* ctx, event_t* e);
 static ret_t OnSettingsAdvanced(void* ctx, event_t* e);
 static ret_t OnAdvancedBack(void* ctx, event_t* e);
 static ret_t OnAdvancedSave(void* ctx, event_t* e);
+static ret_t OnPresetsOpenClick(void* ctx, event_t* e);
+static ret_t OnModelsListClick(void* ctx, event_t* e);
 static ret_t OnOpenDataDir(void* ctx, event_t* e);
 
 static int RowIndex(void* ctx) { return (int)(size_t)ctx; }
@@ -863,6 +869,10 @@ static void BuildAdvancedPage(void) {
   g_aBtnBack = MakeMiniButton(p, 0, 0, 10, 10, L"返回", 15);
   g_aBtnData = MakeMiniButton(p, 0, 0, 10, 10, L"打开日志目录", 15);
   g_aBtnSave = MakeMiniButton(p, 0, 0, 10, 10, L"保存", 15);
+  g_aBtnPresets = MakeMiniButton(p, 0, 0, 10, 10, L"常用接口", 13);
+  g_aBtnModels  = MakeMiniButton(p, 0, 0, 10, 10, L"获取模型", 13);
+  widget_on(g_aBtnPresets, EVT_CLICK, OnPresetsOpenClick, NULL);
+  widget_on(g_aBtnModels,  EVT_CLICK, OnModelsListClick,  NULL);
   widget_on(g_aBtnBack, EVT_CLICK, OnAdvancedBack, NULL);
   widget_on(g_aBtnData, EVT_CLICK, OnOpenDataDir,  NULL);
   widget_on(g_aBtnSave, EVT_CLICK, OnAdvancedSave, NULL);
@@ -903,18 +913,21 @@ static void ApplyLayoutSettings(int W, int H) {
 }
 
 static void ApplyLayoutAdvanced(int W, int H) {
-  int ew = W - MARGIN - 176;
+  int ew = W - MARGIN - 176 - 100;   /* 右侧留 100 给「常用接口 / 获取模型」按钮 */
   int bw = (W - 2 * MARGIN - 2 * GAP) / 3;
   int total = 3 * bw + 2 * GAP;
   int x0 = (W - total) / 2;
   int by = H - 14 - BTN_H;
+  int bx = W - MARGIN - 94;
 
   widget_move_resize(g_aTitle, MARGIN, 12, W - 2 * MARGIN, 30);
   widget_move_resize(g_aHint,  MARGIN, 44, W - 2 * MARGIN, 20);
   widget_move_resize(g_aUrlLabel, MARGIN, 80, ST_LABEL_W, 30);
   widget_move_resize(g_aUrlEdit,  176, 80, ew, 30);
+  widget_move_resize(g_aBtnPresets, bx, 80, 94, 30);
   widget_move_resize(g_aModelLabel, MARGIN, 124, ST_LABEL_W, 30);
   widget_move_resize(g_aModelEdit,  176, 124, ew, 30);
+  widget_move_resize(g_aBtnModels, bx, 124, 94, 30);
   widget_move_resize(g_aKeyLabel, MARGIN, 168, ST_LABEL_W, 30);
   widget_move_resize(g_aKeyEdit,  176, 168, ew, 30);
   widget_move_resize(g_aPwNote, MARGIN, 214, W - 2 * MARGIN, 20);
@@ -928,6 +941,205 @@ static void ApplyLayoutAdvanced(int W, int H) {
   widget_move_resize(g_aBtnData, x0, by, bw, BTN_H);
   widget_move_resize(g_aBtnBack, x0 + bw + GAP, by, bw, BTN_H);
   widget_move_resize(g_aBtnSave, x0 + 2 * (bw + GAP), by, bw, BTN_H);
+}
+
+/* ============ 常用接口（PAGE_PRESETS）/ 模型列表（PAGE_MODELS） ============ */
+
+#define LIST_BTN_MAX 16
+
+static widget_t *g_pTitle, *g_pMsg, *g_pBack;
+static widget_t *g_pBtn[LIST_BTN_MAX];
+static widget_t *g_mTitle, *g_mMsg, *g_mBack, *g_mFetch;
+static widget_t *g_mBtn[LIST_BTN_MAX];
+static WCHAR     g_modelIds[LIST_BTN_MAX][128];
+static int       g_modelCount = 0;
+static volatile LONG g_modelsState = 0;    /* 0 空闲 / 1 拉取中 / 2 完成 */
+static WCHAR     g_modelsWhy[256];
+
+static void ModelsApplyList(void) {
+  int i;
+  for (i = 0; i < LIST_BTN_MAX; i++) {
+    if (g_mBtn[i] == NULL) continue;
+    if (i < g_modelCount) {
+      SetTextW(g_mBtn[i], g_modelIds[i]);
+      widget_set_visible(g_mBtn[i], TRUE);
+    } else {
+      widget_set_visible(g_mBtn[i], FALSE);
+    }
+  }
+}
+
+static DWORD WINAPI ModelsThread(LPVOID arg) {
+  Config tmp = g_edit;
+  int n = 0;
+  (void)arg;
+  ModelsFetch(&tmp, g_modelIds, LIST_BTN_MAX, &n, g_modelsWhy, 256);
+  g_modelCount = n;
+  InterlockedExchange(&g_modelsState, 2);
+  return 0;
+}
+
+static void ModelsStartFetch(void) {
+  if (InterlockedCompareExchange(&g_modelsState, 1, 1) == 1) return;   /* 已经在拉 */
+  g_modelCount = 0;
+  g_modelsWhy[0] = 0;
+  InterlockedExchange(&g_modelsState, 1);
+  SetTextW(g_mMsg, L"正在从接口获取模型列表…");
+  ModelsApplyList();
+  CreateThread(NULL, 0, ModelsThread, NULL, 0, NULL);
+}
+
+/* 每 250ms 由 OnTimer 调：拉取完成后刷新列表 */
+static void ModelsTick(void) {
+  if (g_page != PAGE_MODELS) return;
+  if (InterlockedCompareExchange(&g_modelsState, 2, 2) != 2) return;
+  if (g_mMsg == NULL) return;
+  InterlockedExchange(&g_modelsState, 0);      /* 只应用一次 */
+  ModelsApplyList();
+  if (g_modelCount > 0) {
+    WCHAR b[128];
+    StringCchPrintfW(b, 128, L"共 %d 个模型，点一个填回上一页", g_modelCount);
+    SetTextW(g_mMsg, b);
+  } else {
+    WCHAR b[320];
+    StringCchPrintfW(b, 320, L"获取失败：%s", g_modelsWhy[0] ? g_modelsWhy : L"未知原因");
+    SetTextW(g_mMsg, b);
+  }
+}
+
+static ret_t OnPresetsBack(void* ctx, event_t* e) {
+  (void)ctx; (void)e;
+  SwitchPage(PAGE_ADVANCED);
+  return RET_OK;
+}
+
+static ret_t OnModelsBack(void* ctx, event_t* e) {
+  (void)ctx; (void)e;
+  SwitchPage(PAGE_ADVANCED);
+  return RET_OK;
+}
+
+static ret_t OnPresetClick(void* ctx, event_t* e) {
+  int i = (int)(INT_PTR)ctx;
+  const ApiPreset* p = ApiPresetAt(i);
+  (void)e;
+  if (p == NULL) return RET_OK;
+  SetTextW(g_aUrlEdit, p->url);
+  if (p->model[0]) SetTextW(g_aModelEdit, p->model);
+  SetTextW(g_aMsg, L"已填入常用接口，改完点「保存」才生效");
+  SwitchPage(PAGE_ADVANCED);
+  return RET_OK;
+}
+
+static ret_t OnModelClick(void* ctx, event_t* e) {
+  int i = (int)(INT_PTR)ctx;
+  (void)e;
+  if (i < 0 || i >= g_modelCount) return RET_OK;
+  SetTextW(g_aModelEdit, g_modelIds[i]);
+  SetTextW(g_aMsg, L"已选择模型，点「保存」生效");
+  SwitchPage(PAGE_ADVANCED);
+  return RET_OK;
+}
+
+static ret_t OnModelsFetchClick(void* ctx, event_t* e) {
+  (void)ctx; (void)e;
+  ModelsStartFetch();
+  return RET_OK;
+}
+
+static ret_t OnPresetsOpenClick(void* ctx, event_t* e) {
+  (void)ctx; (void)e;
+  SwitchPage(PAGE_PRESETS);
+  return RET_OK;
+}
+
+static ret_t OnModelsListClick(void* ctx, event_t* e) {
+  (void)ctx; (void)e;
+  SwitchPage(PAGE_MODELS);
+  ModelsStartFetch();
+  return RET_OK;
+}
+
+static void BuildPresetsPage(void) {
+  int i;
+  int n = ApiPresetCount();
+  widget_t* p = MakePage(STATUS_W, STATUS_H, col(20, 26, 36), 15);
+  g_pages[PAGE_PRESETS] = p;
+
+  g_pTitle = MakeLabel(p, MARGIN, 12, ST_W - 2 * MARGIN, 30, 22, col(235, 240, 250));
+  SetTextW(g_pTitle, L"常用接口（点一下填入）");
+  g_pMsg = MakeLabel(p, MARGIN, 46, ST_W - 2 * MARGIN, 20, 13, col(150, 160, 175));
+  SetTextW(g_pMsg, L"选完回到上一页点「保存」才生效；要别的地址就在接口地址里直接手写");
+
+  for (i = 0; i < n && i < LIST_BTN_MAX; i++) {
+    g_pBtn[i] = MakeMiniButton(p, 0, 0, 10, 10, ApiPresetAt(i)->name, 13);
+    widget_on(g_pBtn[i], EVT_CLICK, OnPresetClick, (void*)(INT_PTR)i);
+  }
+  g_pBack = MakeMiniButton(p, 0, 0, 10, 10, L"返回", 15);
+  widget_on(g_pBack, EVT_CLICK, OnPresetsBack, NULL);
+}
+
+static void ApplyLayoutPresets(int W, int H) {
+  int i, n = ApiPresetCount();
+  int cols = (n > 8) ? 2 : 1;
+  int gap = 10;
+  int bw = (W - 2 * MARGIN - (cols - 1) * gap) / cols;
+  int rows = (n + cols - 1) / cols;
+  int avail = H - 84 - 50;
+  int bh = (rows > 0) ? (avail / rows) - gap : 30;
+  int by = 78;
+
+  if (bh > 34) bh = 34;
+  if (bh < 24) bh = 24;
+
+  if (g_pTitle) widget_move_resize(g_pTitle, MARGIN, 12, W - 2 * MARGIN, 30);
+  if (g_pMsg)   widget_move_resize(g_pMsg,   MARGIN, 46, W - 2 * MARGIN, 20);
+  for (i = 0; i < n && i < LIST_BTN_MAX; i++) {
+    int r = i / cols, c = i % cols;
+    if (g_pBtn[i]) widget_move_resize(g_pBtn[i], MARGIN + c * (bw + gap), by + r * (bh + gap), bw, bh);
+  }
+  if (g_pBack) widget_move_resize(g_pBack, MARGIN, H - 12 - 30, 100, 30);
+}
+
+static void BuildModelsPage(void) {
+  int i;
+  widget_t* p = MakePage(STATUS_W, STATUS_H, col(20, 26, 36), 15);
+  g_pages[PAGE_MODELS] = p;
+
+  g_mTitle = MakeLabel(p, MARGIN, 12, ST_W - 2 * MARGIN, 30, 22, col(235, 240, 250));
+  SetTextW(g_mTitle, L"选择模型");
+  g_mMsg = MakeLabel(p, MARGIN, 46, ST_W - 2 * MARGIN, 40, 13, col(150, 160, 175));
+  SetTextW(g_mMsg, L"点「获取列表」从当前接口读取（用上面填的接口地址和密钥）");
+
+  for (i = 0; i < LIST_BTN_MAX; i++) {
+    g_mBtn[i] = MakeMiniButton(p, 0, 0, 10, 10, L"", 13);
+    widget_set_visible(g_mBtn[i], FALSE);
+    widget_on(g_mBtn[i], EVT_CLICK, OnModelClick, (void*)(INT_PTR)i);
+  }
+  g_mFetch = MakeMiniButton(p, 0, 0, 10, 10, L"获取列表", 15);
+  g_mBack  = MakeMiniButton(p, 0, 0, 10, 10, L"返回", 15);
+  widget_on(g_mFetch, EVT_CLICK, OnModelsFetchClick, NULL);
+  widget_on(g_mBack,  EVT_CLICK, OnModelsBack, NULL);
+}
+
+static void ApplyLayoutModels(int W, int H) {
+  int i, cols = 2, gap = 10, by = 92;
+  int bw = (W - 2 * MARGIN - gap) / cols;
+  int rows = LIST_BTN_MAX / cols;
+  int avail = H - by - 52;
+  int bh = (rows > 0) ? (avail / rows) - 8 : 30;
+
+  if (bh > 30) bh = 30;
+  if (bh < 20) bh = 20;
+
+  if (g_mTitle) widget_move_resize(g_mTitle, MARGIN, 12, W - 2 * MARGIN, 30);
+  if (g_mMsg)   widget_move_resize(g_mMsg,   MARGIN, 46, W - 2 * MARGIN, 40);
+  for (i = 0; i < LIST_BTN_MAX; i++) {
+    int r = i / cols, c = i % cols;
+    if (g_mBtn[i]) widget_move_resize(g_mBtn[i], MARGIN + c * (bw + gap), by + r * (bh + 8), bw, bh);
+  }
+  if (g_mFetch) widget_move_resize(g_mFetch, MARGIN, H - 12 - 30, 110, 30);
+  if (g_mBack)  widget_move_resize(g_mBack,  MARGIN + 122, H - 12 - 30, 100, 30);
 }
 
 static void RefreshSettings(void) {
@@ -1324,6 +1536,10 @@ static void LayoutPage(int page) {
   ApplyLayoutSettings(ST_W, ST_H);
   ApplyLayoutAdvanced(ST_W, ST_H);
   ApplyLayoutWarn(W, H);
+  widget_move_resize(g_pages[PAGE_PRESETS], 0, 0, ST_W, ST_H);
+  widget_move_resize(g_pages[PAGE_MODELS], 0, 0, ST_W, ST_H);
+  ApplyLayoutPresets(ST_W, ST_H);
+  ApplyLayoutModels(ST_W, ST_H);
 
   /* 状态页：三个按钮按窗口宽度均分（左右留 MARGIN，按钮之间留 GAP），
      否则按钮挤在左边、右边空一大块，看着不协调。 */
@@ -1715,7 +1931,8 @@ static ret_t OnTimer(const timer_info_t* info) {
   } else {
     if ((tick & 3) == 1) SessionTick();
     if (((tick + 2) & 3) == 1) RefreshStatus();
-    WarnTick();                       /* 距离休息不足 warn_minutes 时弹倒计时小窗 */
+    WarnTick();
+    ModelsTick();                       /* 距离休息不足 warn_minutes 时弹倒计时小窗 */
     /* 分辨率/DPI 变了（或用户把窗口拖出屏幕）时把状态窗口重新贴回右下角 */
     if ((tick & 7) == 3 && g_sdlWnd && !g_hidden) {
       RECT rc, wa;
@@ -1933,6 +2150,8 @@ int UiInit(void) {
   BuildSettingsPage();
   BuildAdvancedPage();
   BuildWarnPage();
+  BuildPresetsPage();
+  BuildModelsPage();
   SwitchPage(PAGE_STATUS);
   PlaceStatusWindow();
   RefreshStatus();

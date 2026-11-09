@@ -19,10 +19,10 @@
 ; ============================================================================
 
 #ifndef AppVersion
-  #define AppVersion "1.1.11"
+  #define AppVersion "1.2.0"
 #endif
 #ifndef AppVersion4
-  #define AppVersion4 "1.1.11.0"
+  #define AppVersion4 "1.2.0.0"
 #endif
 #ifndef PayloadDir
   #define PayloadDir "D:\Work\ScreenTime"

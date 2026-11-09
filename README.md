@@ -286,6 +286,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\make_installer.p
 
 ### 4.0 接口地址、HTTPS、代理
 
+设置界面（家长设置 → 高级 → 识别与密码）里，接口地址和模型名称右边各有一个按钮：
+
+* **常用接口**：列出 14 个预置的 OpenAI 兼容接口（OpenAI / DeepSeek / 阿里百炼 / 硅基流动 / Kimi /
+  智谱 / 火山方舟 / 千帆 / OpenRouter / Groq / 本机 Ollama / LM Studio / vLLM / 局域网自建示例），
+  点一下就把地址（以及建议的模型名）填进输入框，再点「保存」生效。要别的地址直接在输入框里手写。
+* **获取模型**：用当前填的接口地址 + 密钥去 `GET <接口>/models`，把服务器返回的模型列成按钮，
+  点一个就填进"模型名称"（再点「保存」）。拉取是后台线程做的，不会卡界面；失败会把原因显示在页面上
+  （和下面那张表一样的说法）。
+
 程序调用的是 OpenAI 兼容接口（`<api_url>/chat/completions`），HTTP 和 **HTTPS 都支持**：
 
 * `api_url` 写 `http://host:port/v1` 或 `https://host/v1` 都行；`https://` 不带端口默认走 **443**，
