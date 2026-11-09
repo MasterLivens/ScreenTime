@@ -316,6 +316,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\make_installer.p
 > （Caddy 的 `reverse_proxy 192.168.6.220:8177`），再把 `api_url` 换成 `https://那台反代的域名/v1`，
 > 程序这边不用改代码。
 
+**想确认某台机器/某个地址能不能走 HTTPS**：安装目录里带了一个 `httpget.exe`，它和程序识别请求走的是
+同一条 WinHTTP 路径，直接给它一个地址就能验（能打印出内容和 `结论：HTTPS 通道可用` 就是正常）：
+
+```powershell
+# 拿到 200 和网页内容 -> 说明本机 TLS 正常
+.\httpget.exe https://www.example.com/
+# 拿到 401 + "Authentication Fails" -> 说明 TLS 通了、真接口也打到了（只是没给 key）
+.\httpget.exe https://api.deepseek.com/v1/models
+# 对照局域网那台
+.\httpget.exe http://192.168.6.220:8177/v1/models
+```
+
+实测（2026-11-09，本机）：`https://www.example.com/` → **HTTP 200 + 300 字节 HTML**；
+`https://api.deepseek.com/v1/models` → **HTTP 401 + `Authentication Fails (governor)`**；
+`http://192.168.6.220:8177/v1/models` → 200 + 模型列表。**即 HTTPS 路径本身是通的。**
+
 **从旧版升级**：如果目录里还有老版本的明文 `config.ini`，程序第一次启动会自动读它、加密成 `config.dat`，
 并把原文件改名为 `config.ini.bak`（不再生效，可自行删除）。原来的设置和密码都会保留。
 

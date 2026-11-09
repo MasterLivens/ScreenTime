@@ -74,7 +74,7 @@ if ($AutoBundle) {
     . (Join-Path $ProjectRoot 'awtk_env.ps1')
 }
 
-$DefaultVersion = '1.1.10'
+$DefaultVersion = '1.1.11'
 $ScaleDirs      = @('x1', 'x2', 'x3', 'x4')
 
 # ---------------------------------------------------------------------------
@@ -266,6 +266,22 @@ if ($AutoBundle) {
         Copy-Item -LiteralPath $ProbeExe -Destination $StagingDir -Force
     } else {
         Write-Host '    WARN: mediaprobe.exe not available, skipping' -ForegroundColor Yellow
+    }
+
+    # httpget.exe: same WinHTTP call path as the vision request; use it to verify https/proxy
+    $HttpGetExe = Join-Path $ProjectRoot 'out\httpget.exe'
+    if (-not (Test-Path -LiteralPath $HttpGetExe -PathType Leaf)) {
+        if (Test-Path -LiteralPath $GccExe -PathType Leaf) {
+            Write-Host '    building httpget.exe ...' -ForegroundColor DarkGray
+            & $GccExe -O2 -std=gnu11 -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0601 `
+                      (Join-Path $ProjectRoot 'tools\httpget.c') -o $HttpGetExe `
+                      -lwinhttp -lole32 -luser32
+        }
+    }
+    if (Test-Path -LiteralPath $HttpGetExe -PathType Leaf) {
+        Copy-Item -LiteralPath $HttpGetExe -Destination $StagingDir -Force
+    } else {
+        Write-Host '    WARN: httpget.exe not available, skipping' -ForegroundColor Yellow
     }
 
     Write-Ok ("staged bundle: {0} ({1} files)" -f $StagingDir, (Get-ChildItem $StagingDir -Recurse -File | Measure-Object).Count)
