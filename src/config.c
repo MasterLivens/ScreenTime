@@ -24,6 +24,8 @@ void ConfigDefaults(Config *c)
     StringCchCopyW(c->api_url, 256, L"http://192.168.6.220:8177/v1");
     StringCchCopyW(c->model, 128, L"qwen3.8-flash-next-iq3_xxs");
     c->api_key[0] = 0;
+    c->proxy[0] = 0;                  /* 默认直连；云端 https 才需要填 host:port */
+    c->tls_insecure = 0;              /* 默认照常校验证书 */
     c->vision_enabled        = 1;
     c->idle_pause            = 1;
     c->idle_seconds          = 600;   /* 10 分钟：闲置超过它才算"人不在" */
@@ -61,6 +63,8 @@ static void SetKey(Config *c, const WCHAR *k, const WCHAR *v)
     else if (!_wcsicmp(k, L"api_url"))          { if (v && *v) StringCchCopyW(c->api_url, 256, v); }
     else if (!_wcsicmp(k, L"model"))            { if (v && *v) StringCchCopyW(c->model, 128, v); }
     else if (!_wcsicmp(k, L"api_key"))          { StringCchCopyW(c->api_key, 128, v ? v : L""); }
+    else if (!_wcsicmp(k, L"proxy"))            { StringCchCopyW(c->proxy, 128, v ? v : L""); }
+    else if (!_wcsicmp(k, L"tls_insecure"))     c->tls_insecure = AtoiDef(v, c->tls_insecure);
     else if (!_wcsicmp(k, L"vision_enabled"))   c->vision_enabled = AtoiDef(v, c->vision_enabled);
     else if (!_wcsicmp(k, L"idle_pause"))       c->idle_pause = AtoiDef(v, c->idle_pause);
     else if (!_wcsicmp(k, L"idle_seconds"))     c->idle_seconds = AtoiDef(v, c->idle_seconds);
@@ -127,6 +131,10 @@ static void ClampConfig(Config *c)
     if (c->keep_days > 3650)         c->keep_days = 3650;
     if (c->screenshots_max_mb < 0)   c->screenshots_max_mb = 0;
     if (c->screenshots_max_mb > 50000) c->screenshots_max_mb = 50000;
+    if (c->tls_insecure)             c->tls_insecure = 1; else c->tls_insecure = 0;
+    /* proxy 允许写 http://host:port，WinHTTP 只认 host:port */
+    if (!_wcsnicmp(c->proxy, L"http://", 7))  memmove(c->proxy, c->proxy + 7, (wcslen(c->proxy + 7) + 1) * sizeof(WCHAR));
+    if (!_wcsnicmp(c->proxy, L"https://", 8)) memmove(c->proxy, c->proxy + 8, (wcslen(c->proxy + 8) + 1) * sizeof(WCHAR));
     if (c->pw_iterations < 1000)     c->pw_iterations = 1000;
     if (c->pw_iterations > 500000)   c->pw_iterations = 500000;
 }
@@ -234,10 +242,11 @@ int ConfigLoad(Config *c, const WCHAR *path)
 
 static int BuildIniText(const Config *c, char *out, size_t cap)
 {
-    char url[512], model[256], key[256], hash[128], salt[96];
+    char url[512], model[256], key[256], hash[128], salt[96], proxy[256];
     WToUtf8(c->api_url, url, (int)sizeof(url));
     WToUtf8(c->model, model, (int)sizeof(model));
     WToUtf8(c->api_key, key, (int)sizeof(key));
+    WToUtf8(c->proxy, proxy, (int)sizeof(proxy));
     WToUtf8(c->pw_hash, hash, (int)sizeof(hash));
     WToUtf8(c->pw_salt, salt, (int)sizeof(salt));
 
@@ -266,6 +275,10 @@ static int BuildIniText(const Config *c, char *out, size_t cap)
         "api_url = %s\n"
         "model = %s\n"
         "api_key = %s\n"
+        "; proxy: HTTP 代理 host:port，留空=直连（云端 https 接口通常需要填）\n"
+        "proxy = %s\n"
+        "; tls_insecure: 1=跳过 https 证书校验，仅自签证书的内网使用；0=正常校验\n"
+        "tls_insecure = %d\n"
         "\n"
         "; ---- 安全 / 界面 ----\n"
         "wrong_penalty_seconds = %d\n"
@@ -282,7 +295,7 @@ static int BuildIniText(const Config *c, char *out, size_t cap)
         c->video_quiet_seconds, c->penalty,
         c->screenshot_enabled, c->screenshot_interval, c->save_screenshots,
         c->vision_enabled, c->keep_days, c->screenshots_max_mb, c->max_image_width,
-        url, model, key,
+        url, model, key, proxy, c->tls_insecure,
         c->wrong_penalty_seconds, c->block_hotkeys, c->start_hidden, c->show_tray_icon,
         c->pw_iterations, hash, salt);
 }

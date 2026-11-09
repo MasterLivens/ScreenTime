@@ -284,6 +284,38 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\make_installer.p
 
 指定别的配置档：`ScreenTime.exe --config D:\path\my.dat`（截图/日志会放在该文件同级的 `screenshots` / `logs`）。
 
+### 4.0 接口地址、HTTPS、代理
+
+程序调用的是 OpenAI 兼容接口（`<api_url>/chat/completions`），HTTP 和 **HTTPS 都支持**：
+
+* `api_url` 写 `http://host:port/v1` 或 `https://host/v1` 都行；`https://` 不带端口默认走 **443**，
+  证书按 Windows 的信任链校验（WinHTTP / schannel，TLS 1.2/1.3）。
+* `proxy = 127.0.0.1:7890`：走 **HTTP 代理**（云端 https 接口通常需要；留空=直连）。
+  注意 WinHTTP **不支持 SOCKS**，要给 HTTP/HTTPS 代理端口；写 `http://host:port` 也认。
+* `tls_insecure = 1`：跳过证书校验，**只给自签证书的内网用**（默认 `0`，正常校验）。
+  更正规的做法是把自签根证书装进「受信任的根证书颁发机构」。
+* 启动日志会打印当前接口策略，排查时先看这一行：
+
+  ```
+  模型接口：https://ai.example.lan/v1（HTTPS；代理：直连；证书校验：正常）
+  ```
+
+失败时不再只写"请求失败"，而是给具体原因（见下表），一句话就能定位：
+
+| 日志里的提示 | 常见原因 |
+|---|---|
+| `HTTPS 证书不受信任…` | 自签证书没装根、或 `tls_insecure` 没开 |
+| `HTTPS 证书与主机名不匹配` | `api_url` 里的域名和证书里的 SAN 不一致 |
+| `HTTPS 证书已过期` / `无法检查吊销状态` | 证书过期、或本机时间不对/无法联网查 CRL |
+| `TLS 握手失败（对方端口可能不是 HTTPS…）` | **端口只说明文 HTTP**（例如现在的 `192.168.6.220:8177`） |
+| `TLS 需要客户端证书但取不到私钥` | 证书存储/凭据异常，或被安全软件拦截 |
+| `域名解析失败` / `连接被拒绝` / `连接超时` | 地址、端口、网络或代理问题 |
+
+> 现状提醒：局域网那台 `http://192.168.6.220:8177` **只支持明文 HTTP**（同端口发 TLS 会被直接断开、443 没监听），
+> 所以 `api_url` 只能写 `http://`。想在局域网内上 HTTPS，最省事是在它前面加一层 TLS 反向代理
+> （Caddy 的 `reverse_proxy 192.168.6.220:8177`），再把 `api_url` 换成 `https://那台反代的域名/v1`，
+> 程序这边不用改代码。
+
 **从旧版升级**：如果目录里还有老版本的明文 `config.ini`，程序第一次启动会自动读它、加密成 `config.dat`，
 并把原文件改名为 `config.ini.bak`（不再生效，可自行删除）。原来的设置和密码都会保留。
 

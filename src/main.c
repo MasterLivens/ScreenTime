@@ -547,6 +547,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nS
     if (g_cfg.screenshot_enabled && !g_cfg.vision_enabled)
         LogEventW(L"提示：截图已开启但未开启模型识别，只会本地存图");
     LogEventW(L"配置：%s", g_configPath);
+    if (g_cfg.vision_enabled) {
+        LogEventW(L"模型接口：%s（%s；代理：%s；证书校验：%s）",
+                  g_cfg.api_url,
+                  wcsstr(g_cfg.api_url, L"https://") == g_cfg.api_url ? L"HTTPS" : L"HTTP 明文",
+                  g_cfg.proxy[0] ? g_cfg.proxy : L"直连",
+                  g_cfg.tls_insecure ? L"已关闭（tls_insecure=1）" : L"正常");
+    }
     if (g_cfgLoadSrc == 2)
         LogEventW(L"已把旧版明文 config.ini 迁移成加密配置（原文件改名为 config.ini.bak）");
     else if (g_cfgLoadSrc == 1)

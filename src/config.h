@@ -16,6 +16,8 @@ typedef struct {
     WCHAR api_url[256];           /* OpenAI 兼容地址，含 /v1 */
     WCHAR model[128];
     WCHAR api_key[128];
+    WCHAR proxy[128];             /* HTTP 代理 host:port（空=直连）；云端 https 接口常需要 */
+    int   tls_insecure;           /* 1=跳过 https 证书校验（仅自签证书的内网用，默认 0） */
     int   vision_enabled;         /* 1=调用模型识别 */
     int   idle_pause;             /* 1=无人操作时暂停计时 */
     int   idle_seconds;           /* 无输入多少秒后视为离开（默认 600 = 10 分钟） */
