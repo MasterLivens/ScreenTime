@@ -725,3 +725,11 @@ git add -A; git commit -m "..."  # 提交
 CI 就能得到的，需要先做一层 `src/platform/` 抽象（分模块替换，CI 用矩阵守住每步）。这次先把 CI 建好、
 把 AWTK 的三平台构建固化下来，程序端的移植可以作为下一个阶段单独做——要做的话按上面的表逐模块推进，
 每完成一个就把对应平台加进 `app-*` job 的矩阵。
+
+完整的移植计划（平台层目录、255 处调用点的去向、P0～P8 分阶段与每阶段的 CI 门、Win32 引用数棘轮、
+Wayland/macOS 的降级边界）见 [docs/porting/plan.md](docs/porting/plan.md)。
+
+两个已知依赖坑（Linux）：我们的 AWTK fork 为了 X11 DPI 在 `3rd/SDL/src/video/x11/SDL_x11window.c`
+里调了 `gtk_init()`，`cmake/third_party_libs.cmake` 也因此 `pkg_check_modules(REQUIRED gtk+-3.0)`——
+CI 的 Linux job 必须装 `libgtk-3-dev`，否则 configure 8 秒就报
+`The following required packages were not found: - gtk+-3.0`。

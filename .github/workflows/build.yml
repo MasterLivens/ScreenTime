@@ -46,9 +46,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build libasound2-dev libpulse-dev libudev-dev \
+            ninja-build pkg-config libasound2-dev libpulse-dev libudev-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
-            libxi-dev libxinerama-dev
+            libxi-dev libxinerama-dev libgtk-3-dev
+          # Why libgtk-3-dev: our AWTK fork patches 3rd/SDL/src/video/x11/SDL_x11window.c to call
+          # gtk_init() + gtk_settings for X11 DPI scaling, and cmake/third_party_libs.cmake does
+          # pkg_check_modules(REQUIRED gtk+-3.0). Without it, configure fails in ~8 seconds with
+          # "The following required packages were not found: - gtk+-3.0".
 
       - name: Install ninja (macOS)
         if: runner.os == 'macOS'
