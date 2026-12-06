@@ -9,6 +9,11 @@
 #    registry, CNG hashing, WASAPI/PDH media detection), so it cannot compile on
 #    Linux/macOS yet -- see README section 10 for the port plan. Instead of making
 #    the pipeline lie, the app job runs on Windows only.
+#
+#  The exception is src/core (timing policy, lock penalties, model-list parsing,
+#  design tokens): it has no windows.h and no AWTK, so the `core-tests` job runs
+#  its unit tests on all three OSes and ratchets the Win32 reference count down.
+#  Plan: docs/porting/plan.md
 # =============================================================================
 
 name: build
@@ -97,6 +102,52 @@ jobs:
             out/awtk_soft/third_party/SDL2/*.dll
             out/awtk_soft/third_party/SDL2/*.so*
             out/awtk_soft/third_party/SDL2/*.dylib
+
+  # ---------------------------------------------------------------------------
+  # Platform-free core layer: unit tests on every OS + the Win32 ratchet.
+  # This is the fastest job and the gate for the porting plan: if src/core grows
+  # a windows.h include, or the Win32 reference count goes up, this job fails.
+  # ---------------------------------------------------------------------------
+  core-tests:
+    name: 'core unit tests + win32 ratchet (${{ matrix.os }})'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4          # no submodules: core needs no AWTK
+
+      - name: Install toolchain (Windows / MSYS2)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+
+      - name: Put MSYS2 mingw64 on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Build + run unit tests (ctest)
+        shell: pwsh
+        run: |
+          cmake -S test/unit -B build/unit-tests
+          cmake --build build/unit-tests
+          ctest --test-dir build/unit-tests --output-on-failure
+
+      - name: Win32 reference ratchet (must not grow)
+        shell: pwsh
+        run: ./tools/win32_ratchet.ps1
+
+      - name: Run tests again through the plain script path
+        shell: bash
+        if: runner.os != 'Windows'
+        run: bash test/run_unit.sh
 
   # ---------------------------------------------------------------------------
   # The application itself: Windows only (see the note at the top).

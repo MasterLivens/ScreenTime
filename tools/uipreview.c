@@ -31,17 +31,15 @@ WCHAR   g_configPath[MAX_PATH];
 WCHAR   g_shotDir[MAX_PATH];
 WCHAR   g_logDir[MAX_PATH];
 
-volatile LONGLONG g_usageMs = 0;
-volatile LONGLONG g_sessionLenMs = 45 * 60000;
-volatile LONGLONG g_lastInputTick = 0;
-volatile LONGLONG g_sessionStartTick = 0;
+/* 会话状态本体在 core（src/core/session.h）；appstate.h 里的 g_usageMs 等
+   老名字都是它的宏，所以预览壳想摆多少就摆多少。 */
+StSess g_sess = { 45 * 60000, 0, 0, 0, 0, 0, 0 };
+
 volatile LONGLONG g_lockStartTick = 0;
 volatile LONGLONG g_lockEndTick = 0;
 
 volatile LONG g_locked = 0;
 volatile LONG g_wrongCount = 0;
-volatile LONG g_warned = 0;
-volatile LONG g_cinemaMode = 0;
 volatile LONGLONG g_pendingPenaltyMs = 0;
 
 volatile LONGLONG g_lastShotTick = 0;
@@ -63,9 +61,7 @@ void SessionTick(void) {
 }
 
 void SessionReset(LONGLONG lenMs, const WCHAR *reason) {
-  g_sessionLenMs = lenMs;
-  g_usageMs = 0;
-  g_sessionStartTick = (LONGLONG)GetTickCount64();
+  StSessInit(&g_sess, (LONGLONG)GetTickCount64(), lenMs);
   LogEventW(L"预览：重置会话（%lld ms）：%s", lenMs, reason ? reason : L"");
 }
 

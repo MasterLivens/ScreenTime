@@ -1,9 +1,16 @@
 # ScreenTime 跨平台移植计划（Windows / Linux / macOS）
 
-状态：计划。代码还没开始拆。
+状态：**P0 已做完**（`src/core/` 拆出来了，三平台单测 + Win32 棘轮进了 CI）。P1 往下没动。
 写这份文档的原因：`README.md §10` 那张表说明"Linux 编不过"不是缺 CI，是**没有平台抽象层**
-（`src/` 里 255 处 Win32 调用点、链接 10 个 Windows 库、零 `#ifdef` 边界）。
+（`src/` 里 444 处 Win32 引用（棘轮口径，注释剔掉后数）、链接 10 个 Windows 库、零 `#ifdef` 边界）。
 这份文档把它拆成可以一步一步做、每一步 CI 都能守住的状态。
+
+已定的三件事（产品侧决策，2026-12-07）：
+
+1. **Wayland 必须支持锁屏** → 不拿"降级"当方案，而是按 §4 的三层做法实现（layer-shell 独占键盘 +
+   shortcuts-inhibitor；GNOME 走系统锁兜底）。
+2. **Linux 打包要出 `.deb` 和 AppImage** → 见 §5；先保证 Ubuntu 22.04/24.04。
+3. **先做单元测试** → P0 已交付（见 §2）。
 
 ---
 
@@ -13,18 +20,19 @@
 
 | 能力 | Windows | Linux / X11 | Linux / Wayland | macOS |
 | --- | --- | --- | --- | --- |
-| 计时、空闲判定 | ✅ | ✅（`XScreenSaver` 空闲毫秒数） | ⚠ 只能靠输入事件采样 | ✅（`CGSession`/`NSEvent` 全局监听） |
-| 截图 + 送视觉接口 | ✅ GDI | ✅ `XGetImage` | ⚠ 需 PipeWire/portal | ✅ 需"屏幕录制"授权 |
-| 键盘/鼠标低级监听 | ✅ `WH_KEYBOARD_LL` | ✅ X11 record/XInput | ❌ 合成器不允许 | ⚠ 需"辅助功能"授权，用户必须手点 |
-| 锁屏（全屏覆盖 + 抓键盘 + 剪掉鼠标） | ✅ 已实现 | ✅ `XGrabKeyboard` + override-redirect 全屏窗 | ❌ | ❌（事件注入与窗口层级受限） |
-| 屏蔽 Win/Alt+Tab 之类快捷键 | ✅ | ✅（X11 下与锁屏同源） | ❌ | ❌ |
+| 计时、空闲判定 | ✅ | ✅（`XScreenSaver` 空闲毫秒数） | ✅ 按桌面：GNOME `Mutter.IdleMonitor`、KDE/wlroots `org_kde_kwin_idle`（见 §4.3） | ⚠ 需"辅助功能"授权，用户必须手点 |
+| 截图 + 送视觉接口 | ✅ GDI | ✅ `XGetImage` | ⚠ xdg-desktop-portal `Screenshot` / `ScreenCast`+PipeWire（首次要用户同意） | ✅ 需"屏幕录制"授权 |
+| 键盘/鼠标低级监听 | ✅ `WH_KEYBOARD_LL` | ✅ X11 record/XInput | ❌ 无全局监听（只能靠 idle 协议 + 自己的窗口事件） | ⚠ 需"辅助功能"授权，用户必须手点 |
+| 锁屏（全屏覆盖 + 抓键盘 + 剪掉鼠标） | ✅ 已实现 | ✅ `XGrabKeyboard` + override-redirect 全屏窗 | ⚠ **可做，但分桌面**：KDE/wlroots 能用 layer-shell 独占键盘（§4.1）；GNOME 走系统锁兜底（§4.2） | ❌（事件注入与窗口层级受限） |
+| 屏蔽 Win/Alt+Tab 之类快捷键 | ✅ | ✅（X11 下与锁屏同源） | ⚠ layer-shell `keyboard=exclusive` + `zwlr_shortcuts_inhibitor`（KDE/wlroots） | ❌ |
 | 托盘图标 | ✅ `Shell_NotifyIcon` | ✅ SNI（KDE/XFCE/Cinnamon 通用；GNOME 要装扩展） | ⚠ 同左 | ✅ `NSStatusItem` |
-| 检测"正在放视频" | ✅ WASAPI/PDH | ✅ PulseAudio sink input | ⚠ | ✅ CoreAudio |
+| 检测"正在放视频" | ✅ WASAPI/PDH | ✅ PulseAudio sink input | ✅ 同一套（PipeWire 也走 Pulse API） | ✅ CoreAudio |
 
-**结论**：`Linux/X11` 可以做到与 Windows 等价的完整功能；`Wayland` 和 `macOS` 只能做
-"计时 + 提醒 + 截图识别"，**做不到真正的锁屏**。好消息是本项目的威胁模型本来就不是安全边界
-（`README.md §1`：被约束者进任务管理器就能结束进程），所以"尽力遮挡 + 可被杀掉"在 Linux/
-macOS 上与 Windows 现有强度是同一档次——只是必须把降级写清楚，不能假装等价。
+**结论**：`Linux/X11` 与 Windows 等价；`Wayland` 上锁屏**在 KDE / wlroots 系（Sway、Hyprland、COSMIC）
+能做到接近等价**（自己的 layer-shell 锁屏层），在 GNOME 上做不到"自定义锁屏 UI"，只能用系统锁兜底；
+`macOS` 做不到真正的锁屏。本项目的威胁模型本来就不是安全边界（`README.md §1`：被约束者进任务管理器
+就能结束进程），所以"尽力遮挡 + 可被杀掉"在 Wayland 上与 Windows 现有强度是同一档次——但必须把
+每个桌面的实际强度写清楚（§4.4），不能假装等价。
 
 ---
 
@@ -78,7 +86,7 @@ typedef struct StPlatform {
 extern const StPlatform* P;    /* 启动时按平台绑定 */
 ```
 
-### Win32 → 目标的映射（255 处调用点的去向）
+### Win32 → 目标的映射（现在这 444 处引用的去向）
 
 | 现在 | 用在哪 | Linux 换成 | macOS 换成 |
 | --- | --- | --- | --- |
@@ -107,22 +115,26 @@ extern const StPlatform* P;    /* 启动时按平台绑定 */
 
 | 阶段 | 做什么 | CI 门（新增/改动） | 预期 |
 | --- | --- | --- | --- |
-| **P0** | 把 `session/policy/model_list/presets/tokens` 从 `ui_awtk.c`、`config.c` 里抽到 `src/core/`（只搬纯逻辑，不改行为） | 新增 `test/unit/`（断言式）：时间数学、warn 时刻表、密码加时、`/models` 解析；**在 ubuntu/windows/macos 三平台都跑** | 三平台跑同一套测试变绿；UI 行为不变 |
-| **P1** | 构建改成 CMake 为主（`CMakeLists.txt` 已有雏形），`build.ps1` 退化成包装脚本 | 三平台 `cmake --build` 出 `libst_core.a` / `st_core.lib` | Linux/macOS 至少能编 core |
+| **P0** ✅已做完 | 把 `session/policy/model_list/tokens` 从 `main.c`/`ui_awtk.c`/`models.c` 里抽到 `src/core/`（只搬纯逻辑，不改行为） | 已新增 `core-tests` job：`test/unit/CMakeLists.txt` + `ctest` 在 ubuntu/macos/windows 都跑；已新增 `tools/win32_ratchet.ps1`（基线 444，只准降）；core 纯净度也被检查（core 里出 windows.h/AWTK/WinMain 就失败） | 已达成：130 项断言三平台绿，UI 行为不变（预览壳重拍图对比过） |
+| **P1** | 构建改成 CMake 为主（`CMakeLists.txt` 已有雏形），`build.ps1` 退化成包装脚本；core 先出 `libst_core.a` | 三平台 `cmake --build` 出 `libst_core.a` / `st_core.lib` | Linux/macOS 至少能编 core |
 | **P2** | `platform/common` + `platform/posix`：路径、单调时钟、线程、flock 单实例 | `test/unit` 加路径/时间/文件往返 | 同上 |
 | **P3** | 加解密与 HTTP 换 mbedtls/curl，CNG/WinHTTP 移到 `platform/win32/` | **跨平台加解密往返测试**（Windows 加密的 config.dat 能在 Linux 解开） | config 兼容性有保证 |
 | **P4** | UI 层去 Win32：窗口位置/置顶/托盘/最小化全走 `platform.h` | ubuntu 上编 `st_ui`（AWTK 已能编）；UI 快照回归（见下） | Linux 出现窗口 |
 | **P5** | 截图 + 视觉接口 | `test/integration`：抓一张屏、断言尺寸非零、PNG 能被解码 | 截图链路可用 |
-| **P6** | 输入监听 + 空闲 + 锁屏（`XGrabKeyboard` + override-redirect）；Wayland 显式降级 | `test/integration --locked`：锁屏窗存在、按键被吞、超时自动解锁 | 完整功能 |
+| **P6** | 输入监听 + 空闲 + 锁屏：X11（`XGrabKeyboard` + override-redirect 全屏窗）→ Wayland（layer-shell 独占键盘）→ 见 §4 | `test/integration --locked`：在 headless Weston/Cage 里跑锁屏客户端，断言锁屏层存在、按键被吞、超时自动解锁 | 完整功能（含 Wayland） |
 | **P7** | 媒体检测（PulseAudio/CoreAudio） | 单测只测判定逻辑（注入假数据） | 完整功能 |
-| **P8** | 安装/自启/卸载/打包：Windows 保留 Inno；Linux 出 deb + AppImage；macOS 出 .app + LaunchAgent | CI 产 artifact 三平台 | 可交付 |
+| **P8** | 安装/自启/卸载/打包：Windows 保留 Inno；Linux 出 **deb + AppImage**（见 §5）；macOS 出 .app + LaunchAgent | CI 产 artifact 三平台；deb 用 `dpkg -i` 装入容器跑一次；AppImage 用 `--appimage-extract-and-run` 跑一次 | 可交付 |
 
-**移植棘轮（P0 就能加，很便宜）**：CI 统计源码里的 Win32 引用数，只准降不准升：
+**移植棘轮（已实现：`tools/win32_ratchet.ps1`，基线 `docs/porting/win32-baseline.txt = 444`）**：
+CI 数 `src\`（剔 `src\core\`、剔注释）里的 Win32 引用，按工作包分组（窗口/托盘 53、路径/线程 224、
+加密 25、HTTP 79、截屏 5、输入/锁屏 12、媒体 11、其他 35），比基线大就 fail；同时检查
+`src\core\` 有没有被 `windows.h`/AWTK/`WinMain`/`__declspec`/`HWND` 污染。
 
+```powershell
+powershell -NoProfile -File tools\win32_ratchet.ps1           # 只检查
+powershell -NoProfile -File tools\win32_ratchet.ps1 -Update   # 真少了才收紧
 ```
-grep -rEo '#include <windows\.h>|CreateFile[AW]?\(|SetWindowPos|BitBlt|BCrypt[A-Za-z]+\(' src \
-  | wc -l        # 记进 docs/porting/ratchet.txt，比上一次大就 fail
-```
+
 这样"跨平台"就不是一个一次性大改，而是一条只会往下走的曲线。
 
 **UI 快照回归**（P4 之后才有意义）：预览壳加 `--snapshot <png>`，用 AWTK 自己的 vgcanvas
@@ -132,12 +144,133 @@ grep -rEo '#include <windows\.h>|CreateFile[AW]?\(|SetWindowPos|BitBlt|BCrypt[A-
 
 ---
 
-## 3. 需要产品侧先定的三件事（定了我才好动手，因为会影响接口形状）
+## 3. P0 交付清单（已做完的）
 
-1. **Wayland / macOS 的降级接受到什么程度？**
-   A. 接受"只计时 + 提醒 + 识别，不锁屏"（我按这个写文档和代码）
-   B. 必须锁屏 → 那 Linux 上就**只支持 X11**，Wayland 会话直接拒绝启动并提示切换；macOS 放弃
-2. **Linux 目标发行版与打包形态**：只保证 Ubuntu 22.04/24.04（X11），产物 deb 还是 AppImage？
-   要不要顺带支持 Debian 12 / Fedora？（影响 GTK/SNI/Pulse vs PipeWire 的取舍）
-3. **P0 的验收口径**：我建议 P0 只做"抽 core + 单元测试 + 棘轮"，一次提交，UI 与行为完全不变。
-   要按这个来吗？还是你想先看 P3（加解密跨平台）这个最危险的点先被证明？
+| 文件 | 内容 | 谁在用 |
+| --- | --- | --- |
+| `src/core/session.c/.h` | 会话计时状态机：空闲暂停/恢复、观影模式、warn、锁屏判定；返回 `ST_ACT_*` 位，副作用（日志/`MessageBeep`/`LockBegin`）还在平台层 | `main.c`（`SessionTick` 只剩编排） |
+| `src/core/policy.c/.h` | 提前解锁扣时长（含 5 分钟下限）、密码错误加罚时、空密码不算错 | `ui_awtk.c`（`LockEnd` / 锁屏提交） |
+| `src/core/model_list.c/.h` | `/models` JSON 抠 id（不依赖完整 JSON 解析，畸形输入不越界） | `models.c`（只留 UTF-8→WCHAR 转换） |
+| `src/core/tokens.c/.h` | 颜色令牌 `ST_C_*`（唯一出处）+ WCAG 对比度 | `theme.c` 的 `PAL`、`tokens_test.c` |
+| `test/unit/*` | tinytest 手写断言，130 项；`CMakeLists.txt` 给 CI 用 | `ctest` |
+| `test/run_unit.ps1` / `.sh` | 本地一条命令跑（不依赖 AWTK） | 开发 |
+| `tools/win32_ratchet.ps1` | Win32 引用计数 + core 纯净度 | CI |
+| `docs/porting/win32-baseline.txt` | 基线 444 | ratchet |
+
+`appstate.h` 里 `g_usageMs` / `g_sessionLenMs` / `g_lastInputTick` / `g_warned` / `g_cinemaMode`
+现在都是 `g_sess.*` 的宏——老代码一行没改就能接上新结构；P2/P4 拆平台层时再换成显式传 `StSess*`。
+
+两个已知不等价（故意留的，都在注释里写了）：
+1. `StSessInit` 顺手清 `idleLogged`（旧实现里 `loggedIdle` 是 `main.c` 的 static，`SessionReset`
+   不清）。两者行为等价（“空闲暂停中”不可能同时发生 `SessionReset`），但结构体清干净更安全。
+2. `model_list.c` 把转义修对了（`\"` 还原成 `"`）；旧 `CollectIds` 会把转义字符丢掉。真实模型 id
+   不含转义，所以现网行为不变。
+
+---
+
+## 4. Wayland 锁屏：到底能做到什么（P6 展开）
+
+Wayland 没有"抓键盘"这个全局接口，所以不能直接搬 `XGrabKeyboard`。但有两个协议组合起来能
+得到真正的"输入拦截"，不是假的置顶遮罩：
+
+### 4.1 Tier A：layer-shell 锁屏层（KDE Plasma、wlroots 系：Sway / Hyprland / COSMIC）
+
+- `zwlr_layer_shell_v1` 建一个 **layer = overlay** 的全屏 surface → 在所有普通窗口之上，
+  普通客户端永远盖不掉它（这是 swaylock / wofi 用的同一套机制）。
+- `keyboard = exclusive`：锁屏层存在时，**所有键盘事件先给它**，不会送到别的客户端，也不会
+  进合成器的快捷键处理——这就是"屏蔽 Super / Alt+Tab"的正解。
+- 再加 `zwlr_shortcuts_inhibitor_v1`（KWin 与 wlroots 都实现了）作为补位。
+- 鼠标：`zwp_pointer_constraints_v1` lock 到锁屏面 + 自己把光标 warp 回中心（对应 `ClipCursor`）。
+- 实现位置：`src/platform/linux/lock_wayland.c`，自己连 `wayland-client`，带两个协议 XML
+  （`wlr-layer-shell-unstable-v1.xml`、`xdg-shell.xml`）用 `wayland-scanner` 生成绑定。
+  不依赖 AWTK 的 SDL 窗口（SDL 的 Wayland 后端不支持 layer-shell），锁屏层单独一个 Wayland
+  surface，用 AWTK 自带的 vgcanvas/canvas 把 UI 画进去（P4 的 UI 快照回归正好复用同一条绘制路径）。
+- 强度：能挡住"孩子按 Alt+Tab / Super 跑掉"，挡不住"从 TTY 里 `pkill`"——与 Windows 当前强度同级。
+
+### 4.2 Tier B：GNOME Wayland（不支持 layer-shell 给普通客户端）
+
+GNOME Shell 不把 layer-shell 开放给普通应用，也没有自定义锁屏的公开 API。两种可用做法：
+
+- **B1（默认）系统锁兜底**：调 `org.gnome.ScreenSaver.Lock`（或 logind `LockSession`），让系统
+  自己锁屏；ScreenTime 这边记账，解锁后把家长想说的话显示在状态页。强度比自家 UI 更高（要密码
+  才能进桌面），代价是看不到 ScreenTime 的锁屏 UI。
+- **B2 XWayland 路径**：强制 X11 后端跑（`GDK_BACKEND=x11` / SDL X11），能 `XGrabKeyboard`，但作
+  用域只到 XWayland 里的客户端，GNOME 的 Wayland 窗口不受影响 → 假锁屏，**不作为默认**，
+  只在日志里写明强度不足。
+
+### 4.3 空闲判定（Wayland 没全局输入查询）
+
+- GNOME：`org.gnome.Mutter.IdleMonitor.GetIdletime`（D-Bus，广泛在用）
+- KDE / wlroots：`org_kde_kwin_idle` 协议（wlroots 也实现了）
+- 都没有时：不判空闲（永不暂停计时）+ 日志说明。注意 X11 的 `XScreenSaver` 空闲精度是**秒**，
+  Windows 是**毫秒**，归一化要在 `core/session.c` 里做（§1 里的坑 2）。
+
+### 4.4 每桌面的实际强度（写界面里，让用户看到真话）
+
+| 桌面 | 锁屏 | 快捷键拦截 | 空闲 | 截图 |
+| --- | --- | --- | --- | --- |
+| Windows | 自家 UI + ClipCursor | ✅ | ✅ 毫秒 | ✅ GDI |
+| X11（XFCE/KDE/X11 会话） | 自家 UI + XGrabKeyboard | ✅ | ✅ 秒 | ✅ XGetImage |
+| KDE Wayland | 自家 UI（layer-shell） | ✅（exclusive + inhibitor） | ✅ kwin_idle | ✅ portal |
+| Sway/Hyprland | 自家 UI（layer-shell） | ✅ | ✅ kwin_idle | ⚠ portal/grim |
+| GNOME Wayland | ⚠ 系统锁兜底（B1） | 系统自己处理 | ✅ Mutter | ✅ portal |
+| macOS | ⚠ 只能遮罩，不拦截 | ❌ | ⚠ 需授权 | ⚠ 需授权 |
+
+界面里按平台/会话类型显示一句真话（例："本机 Wayland：锁屏会盖住并吃掉快捷键" / "GNOME：改用系统
+锁屏"），不要让用户自己推。
+
+---
+
+## 5. 打包：deb + AppImage（P8 展开）
+
+目标：Linux 上两个产物——**.deb**（系统安装，能自启、能进包管理器升级）与 **AppImage**（免安装，
+一个文件能跑）。
+
+### 5.1 deb
+
+```
+packaging/deb/
+  debian/control            包名 screentime， Depends: libwayland-client0, libx11-xcb1, libpulse0,
+                            libdbus-1-3, libgtk-3-0（SDL 的 X11 DPI 路径），libmbedtlsXX
+  debian/rules              debhelper（dh $@）；override_dh_auto_build 调 cmake
+  debian/screentime.desktop / screentime.svg
+  debian/screentime.install  usr/bin/screentime, usr/share/applications, usr/share/icons/hicolor/…
+  debian/postinst            可选：提醒开自启（不默认写 autostart，让用户在界面里开）
+```
+
+- 版本从根目录 `VERSION` 读（与 Windows 安装包同源）。
+- 自启：`~/.config/autostart/screentime.desktop`（界面里开关），不用 systemd。
+- CI：ubuntu 容器里 `dpkg-buildpackage -us -uc` → artifact；另一个 step `dpkg -i` 后
+  `screentime --selftest-core` 跑一次（不靠桌面会话，只验依赖完整）。
+- Debian 12 / Fedora（`.rpm`）放在 P8b：同一套 CMake 直接能出，只多一个 spec 文件。
+
+### 5.2 AppImage
+
+- 工具：`linuxdeploy` + `appimagetool`（CI 上直接用 GitHub release 的二进制）。
+- 内容：`AppRun` + `screentime.desktop` + icon + 自带 `libawtk.so`、`libSDL2.so`、`libmbedtls.so`
+  （AWTK 自带的 SDL 也一起打包，避开发行版 ABI 差异）。
+- `ARCH=x86_64`，产物名 `ScreenTime-<版本>-x86_64.AppImage`；先只出 x86_64，arm64（树莓派/掌机）
+  后面再说。
+- CI：`./ScreenTime-*.AppImage --appimage-extract-and-run --selftest-core` 验一次依赖能加载。
+- AppImage 下自启不能写系统路径 → 界面里提示"AppImage 版需要自己加到启动项"，或者给一个
+  `--install-autostart` 子命令（写 `~/.config/autostart/`）。
+
+### 5.3 Flatpak（不做，写清理由）
+
+Flatpak 的沙箱正好挡掉我们要的东西：layer-shell 锁屏层、SNI 托盘、开机自启、全局空闲查询。
+portal 能部分绕，但代价是把锁屏强度降成"用户每次同意"。所以不作为交付形态；需要的人可以自己包。
+
+---
+
+## 6. 下一步（建议顺序）
+
+1. **P1**：CMake 为主，先出 `libst_core.a`（三平台）——改动小、风险低，后面每个包都依赖它。
+2. **P3 提前**（它最危险）：mbedtls 换 CNG + libcurl 换 WinHTTP，第一件事是
+   "Windows 加密的 config.dat 能在 Linux 解开" 的往返测试（参数不一致会丢家长密码）。
+3. **P2 → P4 → P5**：路径/线程 → UI 去 Win32 → 截图；然后 **P6** 锁屏（X11 先，Wayland 紧跟着）。
+4. **P8** 打包（deb/AppImage）：P4 完成就能出"只有计时+提醒"的 deb，先给自己用。
+
+还没定的小事（不影响开工，想到再说）：
+- Linux 目标发行版里是否包含 Debian 12 / Fedora（影响 deb/rpm 与 Pulse/PipeWire 取舍）；
+- GNOME 上的 B1（系统锁兜底）能不能接受；不想接受的话，GNOME 只能走 X11 会话；
+- macOS 要不要继续（不做锁屏就只能当"计时+提醒"工具，卖相一般）。

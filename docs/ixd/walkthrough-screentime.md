@@ -240,3 +240,39 @@ powershell -NoProfile -ExecutionPolicy Bypass -File test\preview\keytest.ps1 -Pa
 1. **状态页不显示截图/识别状态**（第 2 节扣分项）。清单要求「错误可见」，但这个产品的用户就是被约束者：把识别成败显示出来等于送他一个调参反馈回路。保持只写日志。
 2. **开关不做 iOS 绿开关**。现在的「开 / 关」chip 是文字 + 描边，不靠颜色单独承载含义（色盲安全），也和 DESIGN.md 的 `configurator-option-chip` 一致。
 3. **不加全局深色模式**，也**不给锁屏加过渡动画**。锁屏必须瞬时出现（动画期间是可绕过窗口），桌面小工具做整套主题系统是超出收益的复杂度。
+
+---
+
+## 第 3 轮：把"看得见"变成"测得到"（2026-12-07）
+
+做的事不是改界面，是把界面规则钉进测试（P0，见 `docs/porting/plan.md §3`）。
+
+**顺带查出一个真的可访问性缺陷**：第 2 轮我写「错误红 `#ff3b30` 深色底 5.92 没问题」——那个数是拿
+**纯黑**算的，而锁屏页的底其实是 `surface-tile-1 #272729`，实测只有 **4.20**，17px 的错误提示不过
+WCAG AA（4.5）。已改：深色面错误色令牌 `ST_C_error` → `#ff514a`（黑底 6.53 / tile1 4.63 / tile3 4.76，
+仍是 Apple 系统红的色相），浅色面继续用 `errorOnLight #d70015`。另外 `g_aMsg` 建的时候用的是深色面
+那个红（虽然运行时会被 `SetMsgErr` 覆盖成 `errorOnLight`），也一并改对了。
+
+现在这些都不是人肉核对，而是 CI 断言（`test/unit/tokens_test.c`，跑在 ubuntu/macos/windows）：
+
+| 断言 | 实测 |
+| --- | --- |
+| `ink` on canvas | 16.83 |
+| `ink48` on canvas / parchment | 5.07 / 4.66 |
+| Action Blue on canvas / pearl / 白字在蓝胶囊 | 5.57 / 5.34 / 5.57 |
+| 白字 on tile1 / tile3 / black | 14.91 / 15.30 / 21.00 |
+| `error` on black / tile1 / tile3 | 6.53 / 4.63 / 4.76 |
+| `errorOnLight` on canvas / parchment | 5.38 / 4.94 |
+| hover / 按压与默认色可分辨（primary ≥1.15、pearl ≥1.03、深色 hover ≥1.15） | 过 |
+| `primaryFocus` ≠ `primary`（选中态和键盘焦点态不能同一色） | 1.08 |
+| 深色面分隔线可见（hairlineDark vs tile1 ≥1.2） | 过 |
+| 护栏：深色面的红在白底**不该**判合格（逼浅色面用 errorOnLight） | 过 |
+
+意义：以后谁改一个灰色、或把深色面的红挪到白底上用，CI 直接红，不用靠人眼再核一遍。
+
+**仍然没证据的两项没变**（与第 2 轮相同）：hover / 按压的实际截图、未保存两步确认的截图——都卡在
+"正在运行的 ScreenTime 会把鼠标吃掉"。要拿到它们需要 P4 之后的 UI 快照回归（AWTK vgcanvas 直接画到
+PNG，`SDL_VIDEODRIVER=dummy`），已写进移植计划。
+
+打分不变（36.0 / 43 = 84%）：第 7 节里"文字达到 WCAG AA"这一项从 0 分变成过并有自动化护栏，
+但 hover / 按压反馈仍无实物证据，所以 7 和 8、9 都没给满。

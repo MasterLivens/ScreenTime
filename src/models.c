@@ -10,7 +10,9 @@
 #include <winhttp.h>
 #include <strsafe.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "models.h"
+#include "core/model_list.h"
 
 #ifndef SECURITY_FLAG_IGNORE_WRONG_USAGE
 #define SECURITY_FLAG_IGNORE_WRONG_USAGE 0x00000200
@@ -99,43 +101,24 @@ static int SplitUrl(const WCHAR *url, WCHAR *host, size_t hostN, INTERNET_PORT *
     return 1;
 }
 
-/* ---------------- 从 JSON 里抠模型 id ---------------- */
-
+/* ---------------- 从 JSON 里抠模型 id ----------------
+   解析在 src/core/model_list.c（无平台依赖、有单测），这里只做
+   UTF-8 -> WCHAR 的转换，界面那边的签名保持不变。 */
 static int CollectIds(const char *json, WCHAR ids[][128], int maxIds)
 {
-    const char *p = json;
-    int n = 0;
+    char (*tmp)[ST_MODEL_ID_MAX];
+    int n, i;
 
-    /* 只在 "data" 之后找，避免把别的 id 字段算进来；找不到 data 就退化为全文找 */
-    {
-        const char *d = strstr(json, "\"data\"");
-        if (d) p = d;
+    if (maxIds <= 0) return 0;
+    tmp = (char (*)[ST_MODEL_ID_MAX])malloc((size_t)maxIds * ST_MODEL_ID_MAX);
+    if (!tmp) return 0;
+
+    n = StModelIdsFromJson(json, tmp, maxIds);
+    for (i = 0; i < n; i++) {
+        if (MultiByteToWideChar(CP_UTF8, 0, tmp[i], -1, ids[i], 127) <= 0) ids[i][0] = 0;
+        ids[i][127] = 0;
     }
-
-    while (n < maxIds && (p = strstr(p, "\"id\"")) != NULL) {
-        const char *v = p + 4;
-        const char *e;
-        int len = 0;
-
-        while (*v == ' ' || *v == '\t') v++;
-        if (*v != ':') { p += 4; continue; }
-        v++;
-        while (*v == ' ' || *v == '\t') v++;
-        if (*v != '"') { p += 4; continue; }
-        v++;
-        e = v;
-        while (*e && *e != '"' && len < 127) {
-            if (*e == '\\') { e += 2; len++; continue; }
-            if (len < 127) { ids[n][len] = (WCHAR)(unsigned char)*e; }
-            len++;
-            e++;
-        }
-        if (len > 0 && len < 128) {
-            ids[n][len] = 0;
-            n++;
-        }
-        p = (*e) ? e + 1 : e;
-    }
+    free(tmp);
     return n;
 }
 

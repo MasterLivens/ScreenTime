@@ -448,7 +448,7 @@ logs\activity.jsonl                        # 机读：JSON 行，便于统计
   状态窗口自动贴右下角（`SPI_GETWORKAREA`，含任务栏），锁屏铺满整屏；矮屏（逻辑高度 < 660，约 1024×768 及以下）
   会自动切到紧凑排版（字号与间距整体缩小），避免倒计时和提示行挤在一起。
 
-### 6.1 设计令牌（`src\theme.c` / `src\theme.h`）
+### 6.1 设计令牌（`src\core\tokens.h` + `src\theme.c` / `src\theme.h`）
 
 界面不再在 UI 代码里写死 `rgb(...)` 和零散的圆角：所有颜色 / 字号 / 间距 / 圆角集中在
 `theme.h` 的 `PAL` 与 `T_*` / `SP_*` / `R_*` 宏里，按仓库根目录的 `DESIGN.md`（Apple 风
@@ -465,10 +465,14 @@ hover / 按压 / 焦点也都在样式层写好了：`over` / `pressed` / `focus
 `focused` 状态也永远不参与画刷——焦点环根本画不出来。`MakeBtn` / `MakeEdit` /
 `MakeTextEdit` 里已经统一设了，新加控件时别忘了。
 
-浅色面上的错误文字用 `PAL.errorOnLight`（`#d70015`）而不是深色面的 `PAL.error`（`#ff3b30`）：
-后者在白底上只有 3.55:1，过不了 WCAG AA；调过的 `PAL.ink48`（`#6e6e73`）在小字号下也才够 4.5:1。
+浅色面上的错误文字用 `PAL.errorOnLight`（`#d70015`）而不是深色面的 `PAL.error`：`#ff3b30` 在白底
+只有 3.55:1，在 `tile1` 上也只有 4.20:1，都不过 WCAG AA；所以深色面那个红调成了 `#ff514a`
+（黑底 6.53 / tile1 4.63），浅色面仍单独一个令牌。`PAL.ink48`（`#6e6e73`）在小字号下是 5.07:1。
 
-改 `DESIGN.md` 里的 hex 时只要动 `theme.c` 里 `PAL` 的那一张表。
+**颜色值只写在 `src\core\tokens.h`（`ST_C_*`）**，`theme.c` 的 `PAL` 就是用这批宏初始化的。
+这样 `test\unit\tokens_test.c` 能直接对界面真在用的 fg/bg 组合做对比度断言（测的就是画的）：
+`bash test/run_unit.sh` 会把每一项的实际比值打出来。改坏一个灰度、或把深色面的红拿去白底上用，
+CI 直接红。要改值就改 `ST_C_*`，并保证对比度测试仍过。
 
 ### 6.2 界面预览壳 `tools\uipreview.exe`
 
@@ -542,10 +546,15 @@ launcher\launcher.c   启动器源码：探测 OpenGL 后拉起 gl\ 或 soft\ �
 build_launcher.ps1    编译启动器 -> out\launcher\ScreenTime.exe
 installer\        Inno Setup 7 安装包：ScreenTime.iss（UTF-8 带 BOM）+ make_installer.ps1（纯 ASCII 打包脚本）+ README.md
 dist\             安装包产物：ScreenTimeSetup-<版本>.exe / -soft.exe，ScreenTime-<版本>-portable.zip / -portable-soft.zip
-src/main.c        入口、会话计时、截图线程（含截图总开关）、单实例、清理过期截图、配置迁移
+src/main.c        入口、会话计时（已接 core）、截图线程（含截图总开关）、单实例、清理过期截图、配置迁移
+src/core/         **无平台依赖的核心层**（不含 windows.h / awtk.h，三平台都能编，有单测）：
+                    session.c/.h  会话计时状态机（空闲/观影/warn/锁屏判定，返回 action 位让平台层执行副作用）
+                    policy.c/.h   提前解锁扣时长、密码错误加罚时、空密码不算错
+                    model_list.c/.h  从接口返回的 JSON 里抠模型 id
+                    tokens.c/.h   颜色令牌 ST_C_*（颜色的唯一出处）+ WCAG 对比度计算
 src/ui.h          UI 层接口：UiInit / UiRun / UiShutdown / LockBegin / LockEnd / LockIsActive（+ 预览壳用的 UiGoto）
 src/ui_awtk.c     AWTK 界面层：状态页/家长验证/设置表单/识别与密码/锁屏页、托盘、全屏锁屏、Win32<->AWTK 桥接
-src/theme.c/.h    设计令牌：调色板 PAL / 字号 T_* / 间距 SP_* / 圆角 R_* + 组件样式 StButton/StEdit/StCard/…
+src/theme.c/.h    设计令牌：调色板 PAL（值来自 src/core/tokens.h）/ 字号 T_* / 间距 SP_* / 圆角 R_* + 组件样式 StButton/StEdit/StCard/…
 DESIGN.md         界面设计语言（颜色/字号/圆角/组件的单一真相来源，theme.h 的令牌按它对齐）
 src/config.c/.h   配置：加密读写（AES-256-CBC）、老明文 ini 迁移、默认值、密码哈希落地
 src/crypt.c/.h    CNG/bcrypt 的 AES-256-CBC 加解密 + 文件头格式（magic STCF / 版本 / 迭代次数 / 盐 / IV）
@@ -570,6 +579,14 @@ tools/uipreview.c     测试辅助：界面预览壳（无钩子/无计时/无�
 test/preview/shootall.ps1  测试辅助：逐页启动预览壳并抓图（PrintWindow，被锁屏盖住也能抓）
 test/preview/grabwin.ps1   测试辅助：按 PID 抓某个窗口的客户区（裁掉标题栏）
 test/preview/pxprobe.ps1   测试辅助：统计截图某块里出现最多的颜色，核对设计令牌有没有真的落到屏幕上
+test/unit/          **core 层单元测试**（tinytest.h/.c 手写断言，无第三方依赖）：
+                      session_test.c 计时/空闲/观影/warn/锁屏，policy_test.c 惩罚规则，
+                      model_list_test.c JSON 抠 id（含畸形输入不崩），tokens_test.c 对比度棘轮
+                      CMakeLists.txt 是给 CI 用的（ctest，三平台）
+test/run_unit.ps1   本地跑单测（Windows，gcc）
+test/run_unit.sh    本地跑单测（Linux/macOS，cc）
+tools/win32_ratchet.ps1  数 src\ 里的 Win32 调用点并和 docs\porting\win32-baseline.txt 比：变多就失败；
+                      顺便检查 src\core\ 有没有被 windows.h/AWTK 污染
 test/layout.ini       测试用配置：2 小时使用 + 1 分钟休息，关掉截图识别
 tools/uidump.c        测试辅助：打印窗口/客户区尺寸、DPI 与子控件尺寸（legacy 版用）
 tools/enumwin.c       测试辅助：列出某进程创建的所有顶层窗口（含隐藏窗口）
@@ -662,6 +679,12 @@ legacy\build.ps1      AWTK 之前那版（纯 Win32 窗口 + 无 AWTK 依赖）�
   会把紧跟其后的 `-I` 拼成一个带多余引号的怪 token，include 路径静默失效（只报“找不到头文件”）。
   `build.ps1` 改成把所有参数写进 gcc 响应文件（一行一个，路径用正斜杠，宏里的引号写 `\"`），
   用 `gcc @xxx.rsp` 调用；想看真正传了什么参数：`ST_DRYRUN=1 powershell -File build.ps1 ...`。
+* **.ps1 脚本里不要写中文（注释也不行）**：Windows PowerShell 5.1 把“UTF-8 无 BOM”的脚本按 GBK
+  解码，一个汉字的两个字节里，后一个字节会当成 GBK 双字节字符的尾字节，**吞掉紧跟其后的 ASCII 字符**。
+  典型现场：`throw "编译失败（$LASTEXITCODE）"` 里的 `（` 把 `$` 吞了，报错变“字符串缺少终止符”，
+  看着完全不像编码问题。写中文注释必须存成 UTF-8 带 BOM（`installer\ScreenTime.iss` 就是这样），
+  但最稳的是脚本全文 ASCII（`build.ps1` / `test\run_unit.ps1` / `tools\win32_ratchet.ps1` 都是），
+  要中文说明就写到 `.md` 里。
 
 ## 9. 版本管理（git）
 
@@ -700,12 +723,49 @@ git add -A; git commit -m "..."  # 提交
 
 ## 10. CI 与跨平台现状
 
-`.github/workflows/build.yml` 有两条流水线：
+`.github/workflows/build.yml` 有三条流水线：
 
 | job | 跑在哪 | 做什么 |
 |---|---|---|
+| `core-tests` | **ubuntu / macos / windows 三平台矩阵** | 不拉子模块：用 `test/unit/CMakeLists.txt` 编 `src\core\` 的单元测试并 `ctest` 跑 → 再跑 `tools\win32_ratchet.ps1`（Win32 引用数只准降不准升，`src\core\` 被 windows.h/AWTK 污染也直接失败） |
 | `awtk` | **ubuntu / macos / windows 三平台矩阵** | 拉子模块 → `build_awtk.ps1 -Backend soft` 编出 AWTK（AGGE 软件渲染，不依赖显卡）→ 上传 `awtk.dll` / `libawtk.so` / `libawtk.dylib` |
 | `app-windows` | windows-latest（MSYS2 mingw64） | 编 GL + 软渲染两套 AWTK → 编两套程序 + 启动器 → 冒烟测试（容错）→ 上传产物 |
+
+### 10.0 先说单元测试（P0已做完）
+
+`src\core\` 是从界面里拆出来的**无平台依赖层**（不含 `windows.h`、不含 AWTK），里面是四块最容易
+改错又最难手工验证的逻辑：会话计时状态机（空闲/观影/warn/锁屏）、惩罚规则（提前解锁扣时 /
+密码错误加罚时）、模型列表 JSON 解析、颜色令牌 + WCAG 对比度。现在 130 项断言，三平台都能编：
+
+```powershell
+# Windows（gcc，不依赖 AWTK）
+powershell -NoProfile -ExecutionPolicy Bypass -File test\run_unit.ps1
+```
+
+```bash
+# Linux / macOS
+bash test/run_unit.sh
+# 戒 CI 同一条路径（ctest）
+cmake -S test/unit -B build/unit-tests && cmake --build build/unit-tests
+ctest --test-dir build/unit-tests --output-on-failure
+```
+
+改行为就要改用例，否则 CI 红 —— 这是抽 core 的意义。计时类用例都是纯时间数学（每秒推进一次，
+`nowMs` / `lastInputMs` 全由测试指定），不依赖系统时钟。
+
+跑棘轮（看移植进展）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\win32_ratchet.ps1
+# 把基线收紧（只能在真的少了 Win32 调用之后用）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\win32_ratchet.ps1 -Update
+```
+
+当前基线 `docs\porting\win32-baseline.txt = 444`（注释剔掉后数，按工作包分组统计：窗口/托盘 53、
+路径/线程 224、加密 25、HTTP 79、截屏 5、输入/锁屏 12、媒体 11、其他 35）。之前粗算的“255 处
+Win32 调用点”是另一个口径（只数调用），两个数字不必对齐，**棘轮只看趋势：只准降不准升**。
+
+### 10.1 剩下的平台层
 
 **为什么程序只在 Windows 上编**：AWTK 本身是跨平台的（CI 里的 `awtk` job 就是证据），但本项目的
 **平台层是 Win32 专用的**，目前没有任何 `#ifdef` 抽象：
@@ -721,13 +781,13 @@ git add -A; git commit -m "..."  # 提交
 | `media.c` | WASAPI/PDH（检测视频播放） | PulseAudio/CoreAudio + 窗口全屏检测 |
 | `main.c`/`logger.c`/`util.c` | `CreateMutexW`/`_beginthreadex`/`GetTickCount64` | pthreads + `clock_gettime`，文件 API 基本可移植 |
 
-粗算：**255 处 Win32 调用点、10 个 Windows 链接库、零平台抽象**。所以"Linux/macOS 编译通过"不是加个
-CI 就能得到的，需要先做一层 `src/platform/` 抽象（分模块替换，CI 用矩阵守住每步）。这次先把 CI 建好、
-把 AWTK 的三平台构建固化下来，程序端的移植可以作为下一个阶段单独做——要做的话按上面的表逐模块推进，
+粗算：**还剩 444 处 Win32 引用（见上面的分组）、10 个 Windows 链接库、零平台抽象**。所以"Linux/macOS
+编译通过"不是加个 CI 就能得列：需要先做一层 `src/platform/` 抽象（分模块替换，CI 用矩阵守住每步）。
+已经把 CI 建好、AWTK 的三平台构建固化、core 层加单测了，剩下的按下面的表逐模块推进，
 每完成一个就把对应平台加进 `app-*` job 的矩阵。
 
-完整的移植计划（平台层目录、255 处调用点的去向、P0～P8 分阶段与每阶段的 CI 门、Win32 引用数棘轮、
-Wayland/macOS 的降级边界）见 [docs/porting/plan.md](docs/porting/plan.md)。
+完整的移植计划（平台层目录、Win32 调用点的去向、P0→P8 分阶段与每阶段的 CI 门、Win32 引用数棘轮、
+**Wayland 锁屏能做到什么程度**、**.deb / AppImage 打包**）见 [docs/porting/plan.md](docs/porting/plan.md)。
 
 两个已知依赖坑（Linux）：我们的 AWTK fork 为了 X11 DPI 在 `3rd/SDL/src/video/x11/SDL_x11window.c`
 里调了 `gtk_init()`，`cmake/third_party_libs.cmake` 也因此 `pkg_check_modules(REQUIRED gtk+-3.0)`——

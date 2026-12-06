@@ -6,36 +6,36 @@
 #include <stdio.h>
 #include <string.h>
 
-/* DESIGN.md 里的颜色，逐条对照 {colors.*} */
+/* 颜色值只写在 src/core/tokens.h（ST_C_*），这里只做字段对应 ——
+   这样单测能直接对界面在用的值做对比度断言，不会出现"测的是一套、画的是另一套"。 */
 const StPal PAL = {
-  /* 0xRRGGBB */
-  0xffffff, /* canvas           {colors.canvas} */
-  0xf5f5f7, /* parchment        {colors.canvas-parchment} */
-  0xfafafc, /* pearl            {colors.surface-pearl} */
-  0x272729, /* tile1            {colors.surface-tile-1} */
-  0x2a2a2c, /* tile2            {colors.surface-tile-2} */
-  0x252527, /* tile3            {colors.surface-tile-3} */
-  0x000000, /* black            {colors.surface-black} */
-  0x1d1d1f, /* ink              {colors.ink} */
-  0xffffff, /* onDark           {colors.body-on-dark} */
-  0xcccccc, /* bodyMuted        {colors.body-muted} */
-  0x333333, /* ink80            {colors.ink-muted-80} */
-  0x6e6e73, /* ink48            {colors.ink-muted-48}（调深过，过 AA） */
-  0x0066cc, /* primary          {colors.primary} Action Blue */
-  0x0071e3, /* primaryFocus     {colors.primary-focus} */
-  0x2997ff, /* primaryOnDark    {colors.primary-on-dark} */
-  0xffffff, /* onPrimary        {colors.on-primary} */
-  0xe0e0e0, /* hairline         {colors.hairline} */
-  0xf0f0f0, /* dividerSoft      {colors.divider-soft} */
-  0x4a4a4c, /* hairlineDark     EXT：深色面上 1px 分隔线 */
-  0x3a3a3c, /* tileBtn          EXT：深色面上的次级按钮底 */
-  0xff3b30, /* error            EXT 深色面上的错误文字 */
-  0xd70015, /* errorOnLight     EXT 浅色面上的错误文字（#ff3b30 在白底不过 AA） */
-  0x0058b0, /* primaryHover     EXT 蓝胶囊 hover */
-  0x004a94, /* primaryPressed   EXT 蓝胶囊按压 */
-  0xf0f0f0, /* pearlHover       EXT 浅色胶囊 / chip hover */
-  0xe8e8ea, /* pearlPressed     EXT 浅色胶囊 / chip 按压 */
-  0x48484a, /* hoverOnDark      EXT 深色面上按钮 hover */
+  ST_C_canvas,        /* {colors.canvas} */
+  ST_C_parchment,     /* {colors.canvas-parchment} */
+  ST_C_pearl,         /* {colors.surface-pearl} */
+  ST_C_tile1,         /* {colors.surface-tile-1} */
+  ST_C_tile2,         /* {colors.surface-tile-2} */
+  ST_C_tile3,         /* {colors.surface-tile-3} */
+  ST_C_black,         /* {colors.surface-black} */
+  ST_C_ink,           /* {colors.ink} */
+  ST_C_onDark,        /* {colors.body-on-dark} */
+  ST_C_bodyMuted,     /* {colors.body-muted} */
+  ST_C_ink80,         /* {colors.ink-muted-80} */
+  ST_C_ink48,         /* {colors.ink-muted-48} */
+  ST_C_primary,       /* {colors.primary} Action Blue */
+  ST_C_primaryFocus,  /* {colors.primary-focus} */
+  ST_C_primaryOnDark, /* {colors.primary-on-dark} */
+  ST_C_onPrimary,     /* {colors.on-primary} */
+  ST_C_hairline,      /* {colors.hairline} */
+  ST_C_dividerSoft,   /* {colors.divider-soft} */
+  ST_C_hairlineDark,  /* EXT */
+  ST_C_tileBtn,       /* EXT */
+  ST_C_error,         /* EXT 深色面错误文字 */
+  ST_C_errorOnLight,  /* EXT 浅色面错误文字 */
+  ST_C_primaryHover,  /* EXT */
+  ST_C_primaryPressed,/* EXT */
+  ST_C_pearlHover,    /* EXT */
+  ST_C_pearlPressed,  /* EXT */
+  ST_C_hoverOnDark,   /* EXT */
 };
 
 /* 主题里带状态：normal/over/pressed/focused/disable，外加编辑框的

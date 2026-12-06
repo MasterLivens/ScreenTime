@@ -22,6 +22,7 @@
 
 #include "appstate.h"
 #include "config.h"
+#include "core/policy.h"
 #include "hooks.h"
 #include "logger.h"
 #include "passwd.h"
@@ -957,7 +958,7 @@ static void BuildAdvancedPage(void) {
   g_aDataLabel = MakeLabel(p, 0, 0, 10, 10, T_FINE, PAL.ink48);
   SetTextW(g_aDataLabel, g_logDir);
 
-  g_aMsg = MakeLabel(p, ST_COL0, 372, ST_W - 2 * ST_COL0, 20, T_FINE, PAL.error);
+  g_aMsg = MakeLabel(p, ST_COL0, 372, ST_W - 2 * ST_COL0, 20, T_FINE, PAL.errorOnLight);
 
   g_aRule = view_create(p, ST_COL0, ST_BAR_Y, ST_W - 2 * ST_COL0, 1);
   StHairline(g_aRule, 0);
@@ -2030,7 +2031,7 @@ static void ParentTry(void) {
   Utf8ToW(u8, pass, (int)(sizeof(pass) / sizeof(WCHAR)));
   pass[127] = 0;
 
-  if (pass[0] == 0) {
+  if (!StPolicyHasInput((int)pass[0])) {
     SetTextW(g_pErr, L"请输入密码。");
     FocusEdit(g_pEdit);
     return;
@@ -2058,7 +2059,7 @@ static void SubmitPassword(void) {
   Utf8ToW(u8, pass, (int)(sizeof(pass) / sizeof(WCHAR)));
   pass[127] = 0;
 
-  if (pass[0] == 0) {
+  if (!StPolicyHasInput((int)pass[0])) {
     /* 空密码不算「密码错误」：不记错误次数、不加罚时，只提示 */
     StringCchCopyW(g_hint, 256, L"请输入密码");
     g_bad = 1;
@@ -2082,8 +2083,9 @@ static void SubmitPassword(void) {
 
   {
     LONG n = InterlockedIncrement(&g_wrongCount);
-    if (g_cfg.wrong_penalty_seconds > 0)
-      InterlockedAdd64(&g_lockEndTick, (LONGLONG)g_cfg.wrong_penalty_seconds * 1000);
+    /* 加罚时的规则在 core/policy.c（有单测） */
+    InterlockedExchange64(&g_lockEndTick,
+                          StPolicyWrongPenaltyEndMs(g_lockEndTick, g_cfg.wrong_penalty_seconds));
     StringCchPrintfW(g_hint, 256, L"密码错误（第 %ld 次），休息时间增加 %d 秒",
                      n, g_cfg.wrong_penalty_seconds);
     LogEventW(L"解锁密码错误，累计错误 %ld 次", n);
@@ -2380,7 +2382,7 @@ void LockBegin(LONGLONG breakMs, const WCHAR* reason) {
 }
 
 void LockEnd(int autoUnlock) {
-  LONGLONG len, pen;
+  LONGLONG len;
   if (!g_locked) return;
 
   InterlockedExchange(&g_locked, 0);
@@ -2390,13 +2392,10 @@ void LockEnd(int autoUnlock) {
   SwitchPage(PAGE_STATUS);
   ExitFullscreen();
 
-  len = (LONGLONG)g_cfg.session_minutes * 60000;
-  pen = g_pendingPenaltyMs;
-  if (pen > 0) {
-    LONGLONG min5 = 5 * 60000;
-    len -= pen;                 /* 提前解锁：把没休息完的时间从下一次可用时长里扣掉 */
-    if (len < min5) len = min5;
-  }
+  /* 提前解锁扣时的规则在 core/policy.c（有单测）：没休完的休息从下一次时长里扣，
+     但不低于 5 分钟下限 */
+  len = StPolicyNextSessionMs(g_cfg.session_minutes, g_cfg.penalty,
+                              g_pendingPenaltyMs, 5 * 60000);
 
   if (g_wasHidden) {
     if (g_sdlWnd) ShowWindow(g_sdlWnd, SW_HIDE);

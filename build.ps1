@@ -34,6 +34,8 @@ if (-not (Test-Path $gcc)) {
 }
 
 $sources = @(Get-ChildItem -Path (Join-Path $root 'src') -Filter '*.c' | ForEach-Object { $_.FullName })
+# src\core\*.c is the platform-free layer (unit-tested, no windows.h / awtk.h)
+$sources += @(Get-ChildItem -Path (Join-Path $root 'src\core') -Filter '*.c' | ForEach-Object { $_.FullName })
 if ($Preview) {
     $sources = @($sources | Where-Object { (Split-Path -Leaf $_) -ne 'main.c' })
     $sources += (Join-Path $root 'tools\uipreview.c')
@@ -58,9 +60,11 @@ $flags = @(
     '-D_WIN32_WINNT=0x0601', '-D_WIN32_IE=0x0600',
     '-mwindows', '-static'
 )
+# src\ on the include path: core/*.c include their own headers as "core/xxx.h"
+$flags += @('-I' + ((Join-Path $root 'src') -replace '\\', '/'))
 if ($Preview) {
     # tools\uipreview.c includes the headers that live in src\
-    $flags += @('-I' + ((Join-Path $root 'src') -replace '\\', '/'), '-DST_UI_PREVIEW')
+    $flags += '-DST_UI_PREVIEW'
 }
 $flags += (Get-AwtkCFlags) + @($resDefine) + $Extra +
     ($sources | ForEach-Object { $_ -replace '\\', '/' }) +

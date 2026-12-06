@@ -1,0 +1,57 @@
+# =============================================================================
+# Run the src/core unit tests (local Windows; Linux/macOS: test/run_unit.sh)
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File test/run_unit.ps1
+#
+# core has no windows.h / awtk.h, so this compiles with plain gcc and no AWTK
+# dependency -- the same sources build on Linux/macOS (see run_unit.sh / CI).
+#
+# NOTE: keep this file ASCII-only. PowerShell 5.1 decodes UTF-8-no-BOM scripts
+# as GBK, and a Chinese byte pair can swallow the following ASCII quote or '$'.
+# =============================================================================
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+$gcc = 'D:\w64devkit\bin\gcc.exe'
+if (-not (Test-Path $gcc)) {
+    if (Get-Command gcc -ErrorAction SilentlyContinue) {
+        $gcc = (Get-Command gcc).Source
+    } else {
+        throw "gcc not found. Install MinGW-w64 (e.g. w64devkit)."
+    }
+}
+
+$sources = @(
+    'src/core/session.c',
+    'src/core/policy.c',
+    'src/core/model_list.c',
+    'src/core/tokens.c',
+    'test/unit/tinytest.c',
+    'test/unit/main.c',
+    'test/unit/session_test.c',
+    'test/unit/policy_test.c',
+    'test/unit/model_list_test.c',
+    'test/unit/tokens_test.c'
+)
+
+New-Item -ItemType Directory -Force -Path 'out/unit' | Out-Null
+
+# All args go into a gcc response file (one per line) so PowerShell quoting can
+# never mangle them (same trick as build.ps1).
+$flags = @(
+    '-O1', '-g0', '-std=gnu11', '-Wall', '-Wextra',
+    '-finput-charset=UTF-8', '-fexec-charset=UTF-8',
+    '-I', 'src'
+)
+$flags += $sources
+$flags += @('-o', 'out/unit/st_core_tests.exe', '-lm')
+
+$rsp = Join-Path $root 'out/unit/core_tests.rsp'
+($flags -join "`r`n") | Set-Content -Path $rsp -Encoding ASCII -NoNewline
+
+& $gcc ('@' + ($rsp -replace '\\', '/'))
+if ($LASTEXITCODE -ne 0) { throw "unit test compile failed ($LASTEXITCODE)" }
+
+& (Join-Path $root 'out/unit/st_core_tests.exe')
+exit $LASTEXITCODE

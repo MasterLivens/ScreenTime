@@ -13,8 +13,11 @@
 
 #include <stdint.h>
 #include "awtk.h"
+#include "core/tokens.h"
 
 /* ---------------- 颜色 ----------------
+ * 字段名 + 语义在这里，**颜色值只在 src/core/tokens.h（ST_C_*）**：
+ * theme.c 的 PAL 就是用那批宏初始化的，test/unit/tokens_test.c 也用同一批。
  * 存成 0xRRGGBB，用的时候经 StCol()/StColA() 转成 AWTK 的 color_t。 */
 typedef struct {
   /* 表面：Apple 靠"换表面"而不是加边框/阴影来做层级 */
@@ -48,8 +51,8 @@ typedef struct {
   uint32_t tileBtn;       /* EXT  #3a3a3c */
   /* EXT：Known Gaps 里明确说"表单校验/错误态没有被记录"。锁屏/家长密码必须有
      错误反馈，借用 Apple 平台系统红，只用于文字，绝不做填充色。 */
-  uint32_t error;         /* EXT  #ff3b30（只用在深色面上：黑底 5.92:1） */
-  /* EXT：#ff3b30 在白底只有 3.55:1，不达 AA，所以浅色面上的错误文字单独一个令牌。 */
+  uint32_t error;         /* EXT  #ff514a（只用在深色面上：黑底 6.53 / tile1 4.64） */
+  /* EXT：浅色面上错误文字必须单独一个令牌（深色面那个红在白底只 3.2:1）。 */
   uint32_t errorOnLight;  /* EXT  #d70015（白底 5.38:1 / parchment 4.94:1） */
   /* EXT：hover / 按压反馈。AWTK 没有 scale、也没有过渡动画，只能换一档实心色：
      强调色往下压一档、浅色面往上压一档，变化都控制在 10% 左右。 */

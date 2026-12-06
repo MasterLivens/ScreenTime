@@ -15,6 +15,7 @@
 #include "hooks.h"
 #include "media.h"
 #include "ui.h"
+#include "core/session.h"
 
 /* ---------------- 全局状态 ---------------- */
 Config  g_cfg;
@@ -24,17 +25,16 @@ WCHAR   g_configPath[MAX_PATH];
 WCHAR   g_shotDir[MAX_PATH];
 WCHAR   g_logDir[MAX_PATH];
 
-volatile LONGLONG g_usageMs = 0;
-volatile LONGLONG g_sessionLenMs = 45 * 60000;
-volatile LONGLONG g_lastInputTick = 0;
-volatile LONGLONG g_sessionStartTick = 0;
+/* 会话状态本体在 core（src/core/session.h）：那里没 windows.h、有单测。
+   初始 45 分钟只是保险（启动后马上会被 SessionReset 改成配置值）。 */
+StSess g_sess = { 45 * 60000, 0, 0, 0, 0, 0, 0 };
+
+/* 锁屏时段（还在平台层，移植到 P6 时跟着锁屏一起抽象） */
 volatile LONGLONG g_lockStartTick = 0;
 volatile LONGLONG g_lockEndTick = 0;
 
 volatile LONG g_locked = 0;
 volatile LONG g_wrongCount = 0;
-volatile LONG g_warned = 0;
-volatile LONG g_cinemaMode = 0;
 volatile LONGLONG g_pendingPenaltyMs = 0;
 
 volatile LONGLONG g_lastShotTick = 0;
@@ -111,12 +111,8 @@ static int       g_cfgLoadSrc = 0;   /* ConfigLoad 的返回码，用于启动�
 void SessionReset(LONGLONG lenMs, const WCHAR *reason)
 {
     LONGLONG now = (LONGLONG)GetTickCount64();
-    InterlockedExchange64(&g_sessionLenMs, lenMs);
-    InterlockedExchange64(&g_usageMs, 0);
-    InterlockedExchange64(&g_sessionStartTick, now);
-    InterlockedExchange64(&g_lastInputTick, now);
+    StSessInit(&g_sess, now, lenMs);
     InterlockedExchange64(&g_pendingPenaltyMs, 0);
-    InterlockedExchange(&g_warned, 0);
     LogEventW(L"新的使用会话开始：允许 %lld 分钟（%s）", lenMs / 60000, reason ? reason : L"");
 }
 
@@ -134,9 +130,10 @@ static void CleanupOldShots(void);
 
 void SessionTick(void)
 {
-    LONGLONG now, idleMs, remain, idlePauseMs;
-    int paused;
-    static int loggedIdle = 0;
+    StSessCfg  cfg;     /* 配置快照 */
+    StSessObs  obs;     /* 外部观测 */
+    uint32_t   act;     /* core 决定要做的副作用 */
+    LONGLONG now;
     static LONGLONG lastCleanup = 0;
 
     now = (LONGLONG)GetTickCount64();
@@ -147,81 +144,57 @@ void SessionTick(void)
         CleanupOldShots();
     }
 
-    if (g_locked) return;
+    if (g_locked) return;        /* 锁屏期间连媒体状态都不查，也不推进计时 */
 
-    /* ② 窗口化的视频在播 -> 算作活动，刷新空闲计时器。
-         全屏时不刷新：否则"最近没人操作"这个条件永远达不到，观影模式就进不去了。 */
-    if (g_cfg.video_detect != 0 && !MediaFullscreen() && MediaVideoActive()) {
-        InterlockedExchange64(&g_lastInputTick, now);
+    cfg.session_minutes     = g_cfg.session_minutes;
+    cfg.break_minutes       = g_cfg.break_minutes;
+    cfg.warn_minutes        = g_cfg.warn_minutes;
+    cfg.idle_seconds        = g_cfg.idle_seconds;
+    cfg.idle_pause          = g_cfg.idle_pause;
+    cfg.idle_reset          = g_cfg.idle_reset;
+    cfg.video_detect        = g_cfg.video_detect;
+    cfg.video_quiet_seconds = g_cfg.video_quiet_seconds;
+
+    obs.nowMs        = now;
+    obs.locked       = 0;
+    obs.fullscreen   = MediaFullscreen();
+    obs.videoActive  = MediaVideoActive();
+    obs.videoSignals = MediaVideoSignals();
+
+    act = StSessTick(&g_sess, &cfg, &obs);
+
+    if (act & ST_ACT_CINEMA_ENTER) {
+        LogEventW(L"进入观影模式（全屏 + 已 %d 秒无操作）：暂停计时、不锁屏；剩余 %lld 分钟｜%s",
+                  g_cfg.video_quiet_seconds,
+                  StSessRemainMs(&g_sess) / 60000,
+                  MediaLastDetail() ? MediaLastDetail() : L"");
     }
-
-    /* ① 观影模式 = 全屏 + 有视频信号（模式2 只看全屏）+ 最近 N 秒没有键鼠输入。
-         游戏一直在按键/动鼠标，永远不满足"安静"条件，所以不会被当成观影；
-         真正看片时人是静止的。 */
-    {
-        int fs = (g_cfg.video_detect != 0) ? MediaFullscreen() : 0;
-        int sig = (g_cfg.video_detect == 2) ? 1 : MediaVideoSignals();
-        LONGLONG quietNeed = (LONGLONG)g_cfg.video_quiet_seconds * 1000;
-        int want = (fs && sig && (now - g_lastInputTick) >= quietNeed);
-
-        if (want) {
-            if (InterlockedCompareExchange(&g_cinemaMode, 0, 0) == 0) {
-                InterlockedExchange(&g_cinemaMode, 1);
-                loggedIdle = 0;
-                LogEventW(L"进入观影模式（全屏 + 已 %d 秒无操作）：暂停计时、不锁屏；剩余 %lld 分钟｜%s",
-                          g_cfg.video_quiet_seconds,
-                          (g_sessionLenMs - g_usageMs) / 60000,
-                          MediaLastDetail() ? MediaLastDetail() : L"");
-            }
-            return;                /* 不推进 usage，也不做锁屏判断 */
-        }
-        if (InterlockedCompareExchange(&g_cinemaMode, 0, 0) != 0) {
-            InterlockedExchange(&g_cinemaMode, 0);
-            InterlockedExchange64(&g_lastInputTick, now);   /* 刚看完/刚动鼠标，别立刻判闲置 */
-            LogEventW(L"退出观影模式，恢复计时；剩余 %lld 分钟", (g_sessionLenMs - g_usageMs) / 60000);
-        }
+    if (act & ST_ACT_CINEMA_EXIT) {
+        LogEventW(L"退出观影模式，恢复计时；剩余 %lld 分钟", StSessRemainMs(&g_sess) / 60000);
     }
-
-    /* ③ 空闲判定 */
-    idleMs = now - g_lastInputTick;
-    idlePauseMs = (LONGLONG)g_cfg.idle_seconds * 1000;
-    paused = (g_cfg.idle_pause && idlePauseMs > 0 && idleMs >= idlePauseMs);
-
-    if (paused) {
-        if (!loggedIdle) {
-            loggedIdle = 1;
-            if (g_cfg.idle_seconds < 120) {
-                LogEventW(L"空闲超过 %d 秒，暂停计时（剩余 %lld 分钟）",
-                          g_cfg.idle_seconds, (g_sessionLenMs - g_usageMs) / 60000);
-            } else {
-                LogEventW(L"空闲超过 %d 分钟，暂停计时（剩余 %lld 分钟）",
-                          g_cfg.idle_seconds / 60, (g_sessionLenMs - g_usageMs) / 60000);
-            }
-        }
-    } else if (loggedIdle) {
-        loggedIdle = 0;
-        if (g_cfg.idle_reset) {
-            InterlockedExchange(&g_warned, 0);
-            SessionReset((LONGLONG)g_cfg.session_minutes * 60000, L"长时间空闲后重新开始计时");
+    if (act & ST_ACT_IDLE_ENTER) {
+        if (g_cfg.idle_seconds < 120) {
+            LogEventW(L"空闲超过 %d 秒，暂停计时（剩余 %lld 分钟）",
+                      g_cfg.idle_seconds, StSessRemainMs(&g_sess) / 60000);
         } else {
-            LogEventW(L"空闲结束，继续计时（剩余 %lld 分钟）", (g_sessionLenMs - g_usageMs) / 60000);
+            LogEventW(L"空闲超过 %d 分钟，暂停计时（剩余 %lld 分钟）",
+                      g_cfg.idle_seconds / 60, StSessRemainMs(&g_sess) / 60000);
         }
     }
-
-    /* ④ 正常推进（暂停时不推进） */
-    if (!paused)
-        InterlockedAdd64(&g_usageMs, 1000);
-
-    remain = g_sessionLenMs - g_usageMs;
-    if (remain <= 0) {
+    if (act & ST_ACT_IDLE_RESUME) {
+        LogEventW(L"空闲结束，继续计时（剩余 %lld 分钟）", StSessRemainMs(&g_sess) / 60000);
+    }
+    if (act & ST_ACT_IDLE_NEWSESS) {
+        /* 重置本身 core 已经做完了，这边只补上原本 SessionReset 的副作用 */
+        InterlockedExchange64(&g_pendingPenaltyMs, 0);
+        LogEventW(L"新的使用会话开始：允许 %lld 分钟（%s）",
+                  g_sessionLenMs / 60000, L"长时间空闲后重新开始计时");
+    }
+    if (act & ST_ACT_LOCK) {
         LockBegin((LONGLONG)g_cfg.break_minutes * 60000, L"已达到本次限时使用时长");
         return;
     }
-
-    if (g_cfg.warn_minutes > 0 &&
-        remain <= (LONGLONG)g_cfg.warn_minutes * 60000 &&
-        !g_warned) {
-        InterlockedExchange(&g_warned, 1);
+    if (act & ST_ACT_WARN) {
         LogEventW(L"剩余使用时间不足 %d 分钟，即将锁屏休息", g_cfg.warn_minutes);
         MessageBeep(MB_ICONWARNING);
     }
