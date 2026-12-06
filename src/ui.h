@@ -16,4 +16,14 @@ void LockBegin(LONGLONG breakMs, const WCHAR *reason);
 void LockEnd(int autoUnlock);
 int  LockIsActive(void);
 
+/* 界面预览/验证用：只有 -DST_UI_PREVIEW 构建（build.ps1 -Preview）里才存在，
+   正式 exe 里没这个函数。用来直接跳到某一页截图，不用鼠标点来点去。 */
+#ifdef ST_UI_PREVIEW
+typedef enum {
+  ST_PAGE_STATUS = 0, ST_PAGE_PARENT, ST_PAGE_LOCK, ST_PAGE_SETTINGS,
+  ST_PAGE_ADVANCED, ST_PAGE_WARN, ST_PAGE_PRESETS, ST_PAGE_MODELS
+} StPageId;
+void UiGoto(StPageId page);
+#endif
+
 #endif

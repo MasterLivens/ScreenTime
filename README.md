@@ -158,6 +158,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Backend soft -O
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Extra '-DST_PWDEBUG'
 ```
 
+只看界面（不装钩子、不截图、不计时、不锁热键，可以和正在运行的 `ScreenTime.exe` 同时开）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Preview   # 产出 tools\uipreview.exe
+```
+
 > 运行前需要让系统能找到 `awtk.dll` / `SDL2.dll`。开发时用 `run.ps1`（自动把对应 AWTK 构建目录加进 PATH）：
 > ```powershell
 > powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1
@@ -394,7 +400,7 @@ logs\activity.jsonl                        # 机读：JSON 行，便于统计
 ## 6. 界面（AWTK）
 
 界面由 AWTK 绘制：平时是一个 470×240 逻辑像素的窗口，里面六个整窗重叠的页面
-（状态 / 家长验证 / 设置表单 / 识别与密码 / 锁屏 / 休息提醒）按需切换；进入设置表单时窗口临时放大到 680×460。
+（状态 / 家长验证 / 设置表单 / 识别与密码 / 锁屏 / 休息提醒）按需切换；进入设置表单时窗口临时放大到 760×460。
 非当前页会被同时设成 `visible=0` 和 `sensitive=0`——AWTK 的命中测试**不看 `visible`**，只把当前页设成
 `sensitive=0` 才能避免隐藏页面把鼠标事件吞掉。
 **休息提醒不会另开窗口**：它只是把右下角那个窗口的内容换成提醒页（倒计时 + 「知道了」），
@@ -410,7 +416,9 @@ logs\activity.jsonl                        # 机读：JSON 行，便于统计
   （单实例分支会给已运行实例发 `WM_SHOWREQ`，把窗口显示出来）。
   注意：托盘图标只在窗口**隐藏**时存在；窗口显示着的时候图标会先撤掉。
 * **状态窗口**：剩余时间（大字）、会话进度条（剩余比例，快到时变红）、本次会话时长、将在几点锁屏；
-  按钮「立即休息 / 重载配置 / 家长设置」按窗口宽度均分，不会挤在左边。
+  底部三个按钮按动作等级分三档：「家长设置」是蓝色胶囊（主动作，靠右）、「立即休息」是珍珠胶囊、
+  「重载配置」是文字链接，不再是一排同样大的方块。
+  快到点时整页换成深色底（提醒不靠第二种强调色，换表面本身就是强调）。
   窗口里**不显示截图/识别相关信息**，也不写任何“怎么结束进程”的提示。
   窗口固定贴在屏幕**右下角**（距工作区右边 24px、距底边 12px），标题栏只有最小化和关闭按钮（没有最大化）；
   如果分辨率/DPI 变了或者窗口被拖出屏幕，程序会自动把它贴回右下角。
@@ -420,9 +428,10 @@ logs\activity.jsonl                        # 机读：JSON 行，便于统计
   X 永远不会退出程序，托盘菜单里也**没有退出项**——结束程序仍然只能通过任务管理器。
 * **家长设置页**：在同一个窗口里切换页面（不是新开对话框），有「家长密码」输入框 + 「确定 / 取消」。
   密码框是掩码的（`INPUT_PASSWORD`），回车等于点「确定」，ESC 等于「取消」；验证通过后进入**设置表单**
-  （窗口临时放大到 680×460 逻辑像素，两列 16 项 + 「识别与密码」子页，详见 §4.2）。
+  （窗口临时放大到 760×460 逻辑像素，两列 16 项 + 「识别与密码」子页，详见 §4.2）。
 * **锁屏页**：整屏铺满、置顶（Win32 `SetWindowPos(HWND_TOPMOST)` + 去掉标题栏）、鼠标被 `ClipCursor` 限制在屏幕内，
-  红色「强制休息中」+ 蓝色大号倒计时 + 掩码密码框 + 「解锁」按钮，只提示「提前解锁必须输入密码」。
+  纯黑底 + 白色「强制休息中」+ 超大倒计时 + 掩码密码框 + 同宽的蓝色「解锁」胶囊；
+  最下面一行小字告诉用户不输密码的话几点自动解锁（不重复上面那句话）。
   弹出锁屏时会**主动抢前台和键盘焦点**，直接敲密码就行，不需要先点密码框；
   点到屏幕空白处也不会丢焦点（程序每 0.25 秒把焦点按回密码框）。
   回车或点「解锁」提交密码；**ESC 被吞掉**，锁屏时最小化/移动/关闭窗口的系统命令也被吞掉；
@@ -432,6 +441,41 @@ logs\activity.jsonl                        # 机读：JSON 行，便于统计
 * **分辨率 / 缩放**：100%～150% 缩放、1920×1080 / 1600×900 / 1366×768 / 1280×720 / 1024×768 / 800×600 / **640×480** 都实测过：
   状态窗口自动贴右下角（`SPI_GETWORKAREA`，含任务栏），锁屏铺满整屏；矮屏（逻辑高度 < 660，约 1024×768 及以下）
   会自动切到紧凑排版（字号与间距整体缩小），避免倒计时和提示行挤在一起。
+
+### 6.1 设计令牌（`src\theme.c` / `src\theme.h`）
+
+界面不再在 UI 代码里写死 `rgb(...)` 和零散的圆角：所有颜色 / 字号 / 间距 / 圆角集中在
+`theme.h` 的 `PAL` 与 `T_*` / `SP_*` / `R_*` 宏里，按仓库根目录的 `DESIGN.md`（Apple 风
+设计语言描述）对齐：一个强调色（Action Blue `#0066cc`）、浅色页面用 canvas/parchment，
+提醒与锁屏换深色表面（`surface-tile-1` / `surface-black`），1px 发丝线代替阴影。
+
+常用入口：`StButton(w, kind, onDark)`（蓝胶囊 / 珍珠胶囊 / 文字链接 / chip / 步进 chip）、
+`StEdit`、`StCard`、`StPage`、`StHairline`、`StPill`。**注意状态要写全**：AWTK 在输入框为空时
+用 `empty` / `empty_focus` 状态取样式，漏了这些状态就会在没文字时退回主题的方角默认值。
+
+改 `DESIGN.md` 里的 hex 时只要动 `theme.c` 里 `PAL` 的那一张表。
+
+### 6.2 界面预览壳 `tools\uipreview.exe`
+
+改 UI 时不必每次跑真程序（真程序会装键盘钩子、锁屏、抢焦点）。`build.ps1 -Preview` 把
+`src\main.c` 换成 `tools\uipreview.c`：同样的 `ui_awtk.c`，但没有计时/钩子/截图/单实例互斥，
+家长密码在内存里是 `12345678`。带参数直接跳到某一页：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Preview
+tools\uipreview.exe            # 状态页
+tools\uipreview.exe settings   # 基本设置（其它：parent / advanced / presets / models / warn / lock）
+```
+
+逐页截图核对（预览壳会被正在运行的锁屏盖住，所以用 `PrintWindow` 抓客户区）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File test\preview\shootall.ps1            # 八页全跑
+powershell -NoProfile -ExecutionPolicy Bypass -File test\preview\shootall.ps1 lock warn  # 只跑指定页
+# 图写到 test\preview\<页面>.png（已在 .gitignore 里）
+```
+
+跳页用的是只有预览构建才编译的 `UiGoto()`（`ui.h` 里 `#ifdef ST_UI_PREVIEW`），正式 exe 里不存在。
 
 ## 7. 已知边界
 
@@ -458,7 +502,8 @@ logs\activity.jsonl                        # 机读：JSON 行，便于统计
 
 ```
 VERSION           版本号（安装包与程序内显示都用它）
-build.ps1         gcc 编译 src\*.c -> ScreenTime.exe（-Out 指定输出路径，-Backend gl|soft 选渲染后端）
+build.ps1         gcc 编译 src\*.c -> ScreenTime.exe（-Out 指定输出路径，-Backend gl|soft 选渲染后端，
+                  -Preview 把 main.c 换成 tools\uipreview.c 编界面预览壳；参数走 gcc 响应文件，避开 PowerShell 引号坑）
 run.ps1           开发时运行工作区的 exe（把 AWTK 构建目录加进 PATH）
 awtk_env.ps1      AWTK 头文件目录 / 编译宏 / 导入库路径（从所选构建的 build.ninja 自动解析，保证 ABI 一致）
 build_awtk.ps1         编译 AWTK（-Backend gl|soft 各一棵，产物在 out\awtk_gl、out\awtk_soft），
@@ -469,8 +514,10 @@ build_launcher.ps1    编译启动器 -> out\launcher\ScreenTime.exe
 installer\        Inno Setup 7 安装包：ScreenTime.iss（UTF-8 带 BOM）+ make_installer.ps1（纯 ASCII 打包脚本）+ README.md
 dist\             安装包产物：ScreenTimeSetup-<版本>.exe / -soft.exe，ScreenTime-<版本>-portable.zip / -portable-soft.zip
 src/main.c        入口、会话计时、截图线程（含截图总开关）、单实例、清理过期截图、配置迁移
-src/ui.h          UI 层接口：UiInit / UiRun / UiShutdown / LockBegin / LockEnd / LockIsActive
+src/ui.h          UI 层接口：UiInit / UiRun / UiShutdown / LockBegin / LockEnd / LockIsActive（+ 预览壳用的 UiGoto）
 src/ui_awtk.c     AWTK 界面层：状态页/家长验证/设置表单/识别与密码/锁屏页、托盘、全屏锁屏、Win32<->AWTK 桥接
+src/theme.c/.h    设计令牌：调色板 PAL / 字号 T_* / 间距 SP_* / 圆角 R_* + 组件样式 StButton/StEdit/StCard/…
+DESIGN.md         界面设计语言（颜色/字号/圆角/组件的单一真相来源，theme.h 的令牌按它对齐）
 src/config.c/.h   配置：加密读写（AES-256-CBC）、老明文 ini 迁移、默认值、密码哈希落地
 src/crypt.c/.h    CNG/bcrypt 的 AES-256-CBC 加解密 + 文件头格式（magic STCF / 版本 / 迭代次数 / 盐 / IV）
 src/passwd.c/.h   PBKDF2-HMAC-SHA256（CNG bcrypt）、随机盐、十六进制编解码、常量时间比较
@@ -490,6 +537,10 @@ tools/awtkinfo.c      测试辅助：打印某进程顶层窗口的完整几何�
 test/shot.ps1         测试辅助：整屏截图存 PNG（先 SetProcessDPIAware，拿到物理像素）
 test/crop.ps1         测试辅助：从截图里裁一块并放大，便于用肉眼/模型检查界面有没有被裁切
 test/rescheck.ps1     测试辅助：逐个分辨率验证"状态窗口贴右下角 + 锁屏铺满 + 密码能解锁"，跑完恢复原分辨率
+tools/uipreview.c     测试辅助：界面预览壳（无钩子/无计时/无单实例），配合 build.ps1 -Preview
+test/preview/shootall.ps1  测试辅助：逐页启动预览壳并抓图（PrintWindow，被锁屏盖住也能抓）
+test/preview/grabwin.ps1   测试辅助：按 PID 抓某个窗口的客户区（裁掉标题栏）
+test/preview/pxprobe.ps1   测试辅助：统计截图某块里出现最多的颜色，核对设计令牌有没有真的落到屏幕上
 test/layout.ini       测试用配置：2 小时使用 + 1 分钟休息，关掉截图识别
 tools/uidump.c        测试辅助：打印窗口/客户区尺寸、DPI 与子控件尺寸（legacy 版用）
 tools/enumwin.c       测试辅助：列出某进程创建的所有顶层窗口（含隐藏窗口）
@@ -562,6 +613,14 @@ legacy\build.ps1      AWTK 之前那版（纯 Win32 窗口 + 无 AWTK 依赖）�
   （stb_truetype 读不了 `.ttc`）。
 * `main_loop_sdl` 收到 `SDL_QUIT` 就会退出 `tk_run()`，所以必须子类化 SDL 窗口
   （`SetWindowLongPtrW(GWLP_WNDPROC, ...)`）把 `WM_CLOSE` / `SC_CLOSE` 吞掉改成“隐藏到托盘”。
+* **样式要把每一个状态都写满**：AWTK 按当前状态名取样式——空输入框是 `empty` / `empty_focus`，
+  开关按钮是 `checked` / `over_of_checked`……只设 `normal` 的话，密码框在还没输字时会退回
+  主题的方角灰底（圆角看着就像没生效）。`src/theme.c` 里的 `kAllStates` / `kEditStates` / `kBtnStates`
+  就是为这个存在的，加新控件时照着写全。
+* **PowerShell 传给 gcc 的参数引号会吞掉下一个参数**：`-DAWTK_RES_ROOT="..."` 这种带引号的宏
+  会把紧跟其后的 `-I` 拼成一个带多余引号的怪 token，include 路径静默失效（只报“找不到头文件”）。
+  `build.ps1` 改成把所有参数写进 gcc 响应文件（一行一个，路径用正斜杠，宏里的引号写 `\"`），
+  用 `gcc @xxx.rsp` 调用；想看真正传了什么参数：`ST_DRYRUN=1 powershell -File build.ps1 ...`。
 
 ## 9. 版本管理（git）
 

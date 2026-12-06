@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "awtk.h"
 #include "font_loader/font_loader_stb.h"
@@ -25,6 +26,7 @@
 #include "logger.h"
 #include "passwd.h"
 #include "models.h"
+#include "theme.h"
 #include "util.h"
 
 #ifndef AWTK_RES_ROOT
@@ -55,22 +57,31 @@
 #define PAGE_MODELS    7   /* 从接口拉回来的模型列表 */
 #define PAGE_NR        8
 
-#define MARGIN         18
-#define BTN_W          104
-#define BTN_H          34
-#define GAP            12
+/* 下面这些尺寸全部取自 DESIGN.md 的 {spacing.*} / {rounded.*} 档位，
+   颜色一律走 theme.h 的 PAL，不要再写死 RGB。 */
+#define MARGIN         SP_MD          /* 17 */
+#define BTN_W          110
+#define BTN_H          40
+#define GAP            SP_SM         /* 12 */
+#define PILL_H         44            /* {component.search-input} 高度 */
 
-/* 设置页逻辑尺寸（进入设置时把窗口临时放大到这个尺寸） */
-#define ST_W           680
+/* 设置页逻辑尺寸（进入设置时把窗口临时放大到这个尺寸）
+   680 宽时两列卡片里「送图最大宽度（像素）」这类长标签会顶到 [−] 按钮，
+   所以整窗取 760：每张卡 348，标签 + 控件还有余量。 */
+#define ST_W           760
 #define ST_H           460
-#define ST_ROW_H       40
+#define ST_ROW_H       32
 #define ST_ROW_N       16          /* 2 列 x 8 行 */
-#define ST_COL_W       312
-#define ST_COL0        18
-#define ST_COL1        (ST_COL0 + ST_COL_W + 30)
-#define ST_LABEL_W     150
-#define ST_NUM_W       62
+#define ST_COL_W       348
+#define ST_COL0        SP_LG        /* 24 */
+#define ST_COL1        (ST_COL0 + ST_COL_W + SP_XS)
+#define ST_LABEL_W     190
+#define ST_NUM_W       46
 #define ST_STEP_W      30
+#define ST_CARD_Y      86
+#define ST_CARD_H      284
+#define ST_BAR_Y       396          /* 底部操作条的分隔线 */
+#define ST_BTN_Y       406
 
 /* ---------------- AWTK 侧状态 ---------------- */
 static widget_t* g_win = NULL;
@@ -85,9 +96,10 @@ static widget_t *g_lblHead, *g_lblBig, *g_lblL1, *g_lblL2;
 static widget_t *g_barBg, *g_barFg;
 static HICON      g_appIcon = NULL;
 static widget_t *g_btnRest, *g_btnReload, *g_btnParent;
+static int        g_statusDark = -1;   /* 当前状态页是浅色面还是深色面 */
 
 /* 家长验证页 */
-static widget_t *g_pTitle, *g_pText, *g_pLabel, *g_pErr, *g_pEdit, *g_pOk, *g_pCancel;
+static widget_t *g_pvTitle, *g_pText, *g_pLabel, *g_pErr, *g_pEdit, *g_pOk, *g_pCancel;
 
 /* 锁屏页 */
 static widget_t *g_lTitle, *g_lUsed, *g_lReason, *g_lCount, *g_lHint, *g_lFoot;
@@ -124,6 +136,7 @@ static const RowDef kRows[ST_ROW_N] = {
 };
 
 static widget_t *g_sTitle, *g_sHint, *g_sMsg;
+static widget_t *g_sCardL, *g_sCardR, *g_sRule;
 static WCHAR      g_sHintText[256] = L"";
 static widget_t *g_rowLabel[ST_ROW_N], *g_rowMinus[ST_ROW_N],
                 *g_rowVal[ST_ROW_N],   *g_rowPlus[ST_ROW_N], *g_rowBtn[ST_ROW_N];
@@ -131,6 +144,7 @@ static widget_t *g_sBtnAdv, *g_sBtnDefault, *g_sBtnCancel, *g_sBtnSave;
 
 /* 设置页（识别与密码） */
 static widget_t *g_aTitle, *g_aHint, *g_aMsg;
+static widget_t *g_aCard1, *g_aCard2, *g_aRule;
 static widget_t *g_aUrlLabel,  *g_aUrlEdit;
 static widget_t *g_aModelLabel, *g_aModelEdit;
 static widget_t *g_aKeyLabel,  *g_aKeyEdit;
@@ -191,9 +205,7 @@ static ret_t OnPagePointerDown(void* ctx, event_t* e);
 static ret_t OnTimer(const timer_info_t* info);
 
 /* ---------------- 小工具 ---------------- */
-static uint32_t col(int r, int g, int b) {
-  return color_init((uint8_t)r, (uint8_t)g, (uint8_t)b, 255).color;
-}
+/* 颜色不再在这里写死：全部通过 theme.h 的 PAL（DESIGN.md 令牌）。 */
 
 static native_window_t* TheNativeWindow(void) {
   window_manager_t* wm = (window_manager_t*)window_manager();
@@ -603,11 +615,13 @@ static void ShowFromTray(void) {
   LogEventW(L"窗口已显示");
 }
 
-/* ---------------- AWTK 控件构建 ---------------- */
+/* ---------------- AWTK 控件构建 ----------------
+   每个控件都按 DESIGN.md 里的组件语法上样式（theme.h/theme.c）：
+   唯一的强调色是 Action Blue，胶囊给主动作，次级动作 pearl 胶囊，
+   弱动作用文字链接；不加阴影、不加渐变（Do's and Don'ts）。 */
 static widget_t* MakeLabel(widget_t* parent, int x, int y, int w, int h, int size, uint32_t fg) {
   widget_t* lab = label_create(parent, x, y, w, h);
-  widget_set_style_int(lab, "font_size", size);
-  widget_set_style_color(lab, "text_color", fg);
+  StLabel(lab, size, fg);
   widget_set_style_int(lab, "text_align_h", ALIGN_H_LEFT);
   widget_set_style_int(lab, "text_align_v", ALIGN_V_MIDDLE);
   return lab;
@@ -619,36 +633,29 @@ static widget_t* MakeCenterLabel(widget_t* parent, int x, int y, int w, int h, i
   return lab;
 }
 
-static widget_t* MakeButton(widget_t* parent, int x, int y, int w, int h, const WCHAR* text) {
-  widget_t* btn = button_create(parent, x, y, w, h);
-  SetTextW(btn, text);
-  widget_set_style_int(btn, "font_size", 16);
-  return btn;
-}
-
-/* 设置页用的小按钮（行内 [−] / [+] / 开关） */
-static widget_t* MakeMiniButton(widget_t* parent, int x, int y, int w, int h,
-                                const WCHAR* text, int font) {
+/* 统一的按钮工厂：kind 决定用哪一条 DESIGN.md 组件语法，onDark 决定表面 */
+static widget_t* MakeBtn(widget_t* parent, int x, int y, int w, int h, const WCHAR* text,
+                         StBtnKind kind, int onDark, int font) {
   widget_t* btn = button_create(parent, x, y, w, h);
   SetTextW(btn, text);
   widget_set_style_int(btn, "font_size", font);
+  StButton(btn, kind, onDark);
   return btn;
 }
 
 /* 普通文本输入框（不用密码掩码） */
 static widget_t* MakeTextEdit(widget_t* parent, int x, int y, int w, int h, int size,
-                              int maxLen) {
+                              int maxLen, int onDark) {
   widget_t* ed = edit_create(parent, x, y, w, h);
   edit_set_text_limit(ed, 0, (uint32_t)maxLen);
   edit_set_open_im_when_focused(ed, TRUE);
   edit_set_select_none_when_focused(ed, TRUE);
   widget_set_style_int(ed, "font_size", size);
-  widget_set_style_color(ed, "text_color", col(20, 26, 36));
-  widget_set_style_color(ed, "bg_color", col(238, 242, 248));
+  StEdit(ed, onDark);
   return ed;
 }
 
-static widget_t* MakeEdit(widget_t* parent, int x, int y, int w, int h, int size) {
+static widget_t* MakeEdit(widget_t* parent, int x, int y, int w, int h, int size, int onDark) {
   widget_t* ed = edit_create(parent, x, y, w, h);
   /* 注意顺序：edit_set_text_limit 会把 input_type 重置成 INPUT_TEXT；
      edit_on_paint_self 每帧又会把密码掩码清掉，除非 input_type 是 INPUT_PASSWORD。
@@ -662,6 +669,7 @@ static widget_t* MakeEdit(widget_t* parent, int x, int y, int w, int h, int size
   edit_set_open_im_when_focused(ed, TRUE);
   edit_set_select_none_when_focused(ed, TRUE);
   widget_set_style_int(ed, "font_size", size);
+  StEdit(ed, onDark);
   edit_set_input_type(ed, INPUT_PASSWORD);
   edit_set_password_visible(ed, FALSE);
   return ed;
@@ -674,89 +682,117 @@ static void FocusEdit(widget_t* ed) {
   input_method_request(input_method(), ed);
 }
 
-static widget_t* MakePage(int w, int h, uint32_t bg, int baseFontSize) {
+static widget_t* MakePage(int w, int h, uint32_t surface, int baseFontSize) {
   widget_t* p = view_create(WIDGET(g_win), 0, 0, w, h);
-  widget_set_style_color(p, "bg_color", bg);
+  StPage(p, surface);
   widget_set_style_int(p, "font_size", baseFontSize);
   widget_set_visible(p, FALSE);
   widget_set_sensitive(p, FALSE);
   return p;
 }
 
+static void StatusApplySurface(int dark);
+
 static void BuildStatusPage(void) {
-  widget_t* p = MakePage(STATUS_W, STATUS_H, col(18, 24, 34), 16);
+  widget_t* p = MakePage(STATUS_W, STATUS_H, PAL.canvas, T_CAPTION);
   g_pages[PAGE_STATUS] = p;
 
-  g_lblHead = MakeLabel(p, MARGIN, 14, STATUS_W - 2 * MARGIN, 32, 22, col(235, 240, 250));
-  g_lblBig  = MakeLabel(p, MARGIN, 50, STATUS_W - 2 * MARGIN, 58, 44, col(120, 200, 255));
+  /* 字号全部落在 {typography.*} 档上：小标签 12 / 显示级 40 / 正文 14 */
+  g_lblHead = MakeLabel(p, MARGIN, 12, STATUS_W - 2 * MARGIN, 20, T_FINE, PAL.ink48);
+  g_lblBig  = MakeLabel(p, MARGIN, 34, STATUS_W - 2 * MARGIN, 48, T_DISP_LG, PAL.ink);
 
-  /* 会话进度条：两个 view 叠出来（不依赖样式表里的 progress_bar） */
-  g_barBg = view_create(p, MARGIN, 112, STATUS_W - 2 * MARGIN, 8);
-  widget_set_style_color(g_barBg, "bg_color", col(40, 52, 72));
-  g_barFg = view_create(WIDGET(g_barBg), 0, 0, STATUS_W - 2 * MARGIN, 8);
-  widget_set_style_color(g_barFg, "bg_color", col(120, 200, 255));
+  /* 会话进度条：两个 view 叠出来（不依赖样式表里的 progress_bar）。
+     轨道 {colors.divider-soft}，填充用 {colors.ink} —— Action Blue 只用在
+     可点的控件上（"Don't introduce a second accent color"）。 */
+  g_barBg = view_create(p, MARGIN, 92, STATUS_W - 2 * MARGIN, 6);
+  StPage(g_barBg, PAL.dividerSoft);
+  StRadius(g_barBg, 3);
+  g_barFg = view_create(WIDGET(g_barBg), 0, 0, STATUS_W - 2 * MARGIN, 6);
+  StPage(g_barFg, PAL.ink);
+  StRadius(g_barFg, 3);
 
-  g_lblL1   = MakeLabel(p, MARGIN, 128, STATUS_W - 2 * MARGIN, 26, 16, col(210, 220, 235));
-  g_lblL2   = MakeLabel(p, MARGIN, 154, STATUS_W - 2 * MARGIN, 26, 16, col(210, 220, 235));
+  g_lblL1   = MakeLabel(p, MARGIN, 106, STATUS_W - 2 * MARGIN, 20, T_CAPTION, PAL.ink80);
+  g_lblL2   = MakeLabel(p, MARGIN, 126, STATUS_W - 2 * MARGIN, 20, T_CAPTION, PAL.ink80);
 
-  g_btnRest   = MakeButton(p, 14,  STATUS_H - 14 - BTN_H, BTN_W, BTN_H, L"立即休息");
-  g_btnReload = MakeButton(p, 128, STATUS_H - 14 - BTN_H, BTN_W, BTN_H, L"重载配置");
-  g_btnParent = MakeButton(p, 242, STATUS_H - 14 - BTN_H, BTN_W, BTN_H, L"家长设置");
+  g_btnRest   = MakeBtn(p, 14,  STATUS_H - MARGIN - BTN_H, BTN_W, BTN_H, L"立即休息",
+                        BTN_PEARL_CAPSULE, 0, T_BODY);
+  g_btnReload = MakeBtn(p, 128, STATUS_H - MARGIN - BTN_H, BTN_W, BTN_H, L"重载配置",
+                        BTN_TEXT_LINK, 0, T_BODY);
+  g_btnParent = MakeBtn(p, 242, STATUS_H - MARGIN - BTN_H, BTN_W, BTN_H, L"家长设置",
+                        BTN_PRIMARY_PILL, 0, T_BODY);
 
   widget_on(g_btnRest,   EVT_CLICK, OnRestClick,   NULL);
   widget_on(g_btnReload, EVT_CLICK, OnReloadClick, NULL);
   widget_on(g_btnParent, EVT_CLICK, OnParentClick, NULL);
 }
 
+/* 状态页有两套表面：平时是白卡 {colors.canvas}，快到点时整页换成深色块
+   {colors.surface-tile-1}。DESIGN.md 强调用"换表面"做强调，而不是加红加框。 */
+static void StatusApplySurface(int dark) {
+  if (g_pages[PAGE_STATUS] == NULL) return;
+  g_statusDark = dark;
+  StPage(g_pages[PAGE_STATUS], dark ? PAL.tile1 : PAL.canvas);
+  StLabel(g_lblHead, T_FINE,      dark ? PAL.bodyMuted : PAL.ink48);
+  StLabel(g_lblBig,  T_DISP_LG,   dark ? PAL.onDark    : PAL.ink);
+  StLabel(g_lblL1,   T_CAPTION,   dark ? PAL.bodyMuted : PAL.ink80);
+  StLabel(g_lblL2,   T_CAPTION,   dark ? PAL.bodyMuted : PAL.ink80);
+  StPage(g_barBg, dark ? PAL.hairlineDark : PAL.dividerSoft);
+  StButton(g_btnRest,   BTN_PEARL_CAPSULE, dark);
+  StButton(g_btnReload, BTN_TEXT_LINK,     dark);
+  StButton(g_btnParent, BTN_PRIMARY_PILL,  dark);
+}
+
 static void BuildParentPage(void) {
-  widget_t* p = MakePage(STATUS_W, STATUS_H, col(18, 24, 34), 16);
+  widget_t* p = MakePage(STATUS_W, STATUS_H, PAL.canvas, T_CAPTION);
   g_pages[PAGE_PARENT] = p;
 
-  g_pTitle = MakeLabel(p, MARGIN, 12, STATUS_W - 2 * MARGIN, 34, 22, col(235, 240, 250));
-  SetTextW(g_pTitle, L"家长设置");
+  g_pvTitle = MakeLabel(p, MARGIN, 24, STATUS_W - 2 * MARGIN, 28, T_TAGLINE, PAL.ink);
+  SetTextW(g_pvTitle, L"家长设置");
 
-  g_pText = MakeLabel(p, MARGIN, 50, STATUS_W - 2 * MARGIN, 26, 15, col(190, 200, 215));
+  g_pText = MakeLabel(p, MARGIN, 58, STATUS_W - 2 * MARGIN, 22, T_CAPTION, PAL.ink80);
   SetTextW(g_pText, L"打开配置文件与日志需要家长密码。");
 
-  g_pLabel = MakeLabel(p, MARGIN, 84, 100, 30, 16, col(210, 220, 235));
+  g_pLabel = MakeLabel(p, MARGIN, 88, STATUS_W - 2 * MARGIN, 18, T_CAPTION, PAL.ink80);
   SetTextW(g_pLabel, L"家长密码");
 
-  g_pEdit = MakeEdit(p, MARGIN + 106, 84, STATUS_W - 2 * MARGIN - 106, 30, 20);
+  /* {component.search-input}：整宽胶囊输入框 */
+  g_pEdit = MakeEdit(p, MARGIN, 108, STATUS_W - 2 * MARGIN, 40, T_BODY, 0);
   widget_on(g_pEdit, EVT_KEY_DOWN, OnEditKey, NULL);
   /* 点页面空白处也要把焦点拉回密码框（AWTK 会因点到非焦点控件而清掉焦点） */
   widget_on(p, EVT_POINTER_DOWN, OnPagePointerDown, g_pEdit);
 
-  g_pErr = MakeLabel(p, MARGIN, 124, STATUS_W - 2 * MARGIN, 26, 15, col(255, 130, 130));
+  /* 错误只用文字色，不做底色（EXT 令牌，DESIGN.md 里错误态是 Known Gap） */
+  g_pErr = MakeLabel(p, MARGIN, 154, STATUS_W - 2 * MARGIN, 20, T_CAPTION, PAL.error);
 
   {
-    int by  = STATUS_H - 16 - BTN_H;
+    int by  = STATUS_H - MARGIN - BTN_H;
     int ccx = STATUS_W - MARGIN - BTN_W;
     int okx = ccx - GAP - BTN_W;
-    g_pOk     = MakeButton(p, okx, by, BTN_W, BTN_H, L"确定");
-    g_pCancel = MakeButton(p, ccx, by, BTN_W, BTN_H, L"取消");
+    g_pOk     = MakeBtn(p, okx, by, BTN_W, BTN_H, L"确定", BTN_PRIMARY_PILL, 0, T_BODY);
+    g_pCancel = MakeBtn(p, ccx, by, BTN_W, BTN_H, L"取消", BTN_PEARL_CAPSULE, 0, T_BODY);
   }
   widget_on(g_pOk,     EVT_CLICK, OnParentOk,     NULL);
   widget_on(g_pCancel, EVT_CLICK, OnParentCancel, NULL);
 }
 
 static void BuildLockPage(void) {
-  widget_t* p = MakePage(STATUS_W, STATUS_H, col(10, 14, 22), 16);
+  /* 锁屏是"真正的黑"：{colors.surface-black}，全屏唯一主动作是蓝胶囊
+     （DESIGN.md：button-primary 在深色表面上照用 Action Blue） */
+  widget_t* p = MakePage(STATUS_W, STATUS_H, PAL.black, T_BODY);
   g_pages[PAGE_LOCK] = p;
 
-  g_lTitle  = MakeCenterLabel(p, 0, 0, 10, 10, 48, col(255, 92, 92));
+  g_lTitle  = MakeCenterLabel(p, 0, 0, 10, 10, T_DISP_LG,    PAL.onDark);
   SetTextW(g_lTitle, L"强制休息中");
-  g_lUsed   = MakeCenterLabel(p, 0, 0, 10, 10, 26, col(225, 230, 240));
-  g_lReason = MakeCenterLabel(p, 0, 0, 10, 10, 20, col(170, 180, 195));
-  g_lCount  = MakeCenterLabel(p, 0, 0, 10, 10, 84, col(120, 200, 255));
-  g_lHint   = MakeCenterLabel(p, 0, 0, 10, 10, 24, col(200, 210, 225));
-  g_lFoot   = MakeCenterLabel(p, 0, 0, 10, 10, 16, col(150, 160, 175));
-  SetTextW(g_lFoot, L"提前解锁必须输入密码");
+  g_lUsed   = MakeCenterLabel(p, 0, 0, 10, 10, T_BODY,       PAL.bodyMuted);
+  g_lReason = MakeCenterLabel(p, 0, 0, 10, 10, T_LEAD,       PAL.onDark);
+  g_lCount  = MakeCenterLabel(p, 0, 0, 10, 10, T_LOCK_COUNT, PAL.onDark);
+  g_lHint   = MakeCenterLabel(p, 0, 0, 10, 10, T_BODY,       PAL.bodyMuted);
+  g_lFoot   = MakeCenterLabel(p, 0, 0, 10, 10, T_FINE,       PAL.bodyMuted);
+  SetTextW(g_lFoot, L"");
 
-  g_lEdit = MakeEdit(p, 0, 0, 10, 10, 22);
-  widget_set_style_color(g_lEdit, "text_color", col(255, 255, 255));
-  widget_set_style_color(g_lEdit, "bg_color", col(30, 38, 54));
+  g_lEdit = MakeEdit(p, 0, 0, 10, 10, T_BODY, 1);
 
-  g_lBtn = MakeButton(p, 0, 0, 10, 10, L"解锁");
+  g_lBtn = MakeBtn(p, 0, 0, 10, 10, L"解锁", BTN_PRIMARY_PILL, 1, T_BODY);
 
   widget_on(g_lEdit, EVT_KEY_DOWN, OnEditKey, NULL);
   widget_on(g_lBtn,  EVT_CLICK,    OnUnlockClick, NULL);
@@ -789,39 +825,64 @@ static void SetMsg(widget_t* lab, const WCHAR* text) {
 }
 
 /* 建一个「标签 + [−] 数值 [+]」或「标签 + 开关」行 */
+/* 改完尺寸后要把圆角重新按高度算一遍（胶囊、圆形 −/+） */
+static void RPill(widget_t* w) {
+  if (w != NULL) StPill(w);
+}
+
+static void RChip(widget_t* w) {
+  if (w == NULL) return;
+  StRadius(w, (R_SM < w->h / 2) ? R_SM : w->h / 2);
+}
+
 static void BuildSettingsPage(void) {
-  widget_t* p = MakePage(STATUS_W, STATUS_H, col(20, 26, 36), 15);
+  widget_t* p = MakePage(STATUS_W, STATUS_H, PAL.parchment, T_CAPTION);
   int i;
   g_pages[PAGE_SETTINGS] = p;
 
-  g_sTitle = MakeLabel(p, MARGIN, 12, ST_W - 2 * MARGIN, 30, 22, col(235, 240, 250));
+  g_sTitle = MakeLabel(p, ST_COL0, 24, ST_W - 2 * ST_COL0, 28, T_TAGLINE, PAL.ink);
   SetTextW(g_sTitle, L"家长设置");
-  g_sHint = MakeLabel(p, MARGIN, 44, ST_W - 2 * MARGIN, 20, 13, col(150, 160, 175));
+  g_sHint = MakeLabel(p, ST_COL0, 56, ST_W - 2 * ST_COL0, 18, T_FINE, PAL.ink48);
   StringCchPrintfW(g_sHintText, 256,
                    L"配置以加密形式保存在 config.dat（界面版本 %s）；"
                    L"点「保存」立即生效，限时/休息改动会开始新的计时会话", ST_VERSION);
   SetTextW(g_sHint, g_sHintText);
-  g_sMsg = MakeLabel(p, MARGIN, 388, ST_W - 2 * MARGIN, 20, 13, col(140, 230, 170));
+
+  /* 两列白卡 = {component.store-utility-card}：{colors.canvas} 底 +
+     1px {colors.hairline} 描边 + {rounded.lg}，不加阴影 */
+  g_sCardL = view_create(p, ST_COL0, ST_CARD_Y, ST_COL_W, ST_CARD_H);
+  StCard(g_sCardL, 0);
+  g_sCardR = view_create(p, ST_COL1, ST_CARD_Y, ST_COL_W, ST_CARD_H);
+  StCard(g_sCardR, 0);
+
+  /* 底部操作条用 1px 分隔线划开（{colors.hairline}） */
+  g_sRule = view_create(p, ST_COL0, ST_BAR_Y, ST_W - 2 * ST_COL0, 1);
+  StHairline(g_sRule, 0);
+
+  g_sMsg = MakeLabel(p, ST_COL0, 370, ST_W - 2 * ST_COL0, 18, T_FINE, PAL.ink80);
 
   for (i = 0; i < ST_ROW_N; i++) {
-    g_rowLabel[i] = MakeLabel(p, 0, 0, 10, 10, 14, col(205, 215, 230));
+    g_rowLabel[i] = MakeLabel(p, 0, 0, 10, 10, T_CAPTION, PAL.ink);
     SetTextW(g_rowLabel[i], kRows[i].label);
     if (kRows[i].kind == ROW_NUM) {
-      g_rowMinus[i] = MakeMiniButton(p, 0, 0, 10, 10, L"-", 18);
-      g_rowVal[i]   = MakeCenterLabel(p, 0, 0, 10, 10, 16, col(120, 200, 255));
-      g_rowPlus[i]  = MakeMiniButton(p, 0, 0, 10, 10, L"+", 18);
+      g_rowMinus[i] = MakeBtn(p, 0, 0, ST_STEP_W, ST_STEP_W, L"-", BTN_STEP_CHIP, 0, T_BODY);
+      g_rowVal[i]   = MakeCenterLabel(p, 0, 0, 10, 10, T_BODY, PAL.ink);
+      g_rowPlus[i]  = MakeBtn(p, 0, 0, ST_STEP_W, ST_STEP_W, L"+", BTN_STEP_CHIP, 0, T_BODY);
       widget_on(g_rowMinus[i], EVT_CLICK, OnNumMinus, (void*)(size_t)i);
       widget_on(g_rowPlus[i],  EVT_CLICK, OnNumPlus,  (void*)(size_t)i);
     } else {
-      g_rowBtn[i] = MakeMiniButton(p, 0, 0, 10, 10, L"开", 15);
+      /* 开关就是选项胶囊：选中时描边升级成 2px Focus Blue
+         （{component.configurator-option-chip-selected}） */
+      g_rowBtn[i] = MakeBtn(p, 0, 0, 72, 30, L"开", BTN_CHIP, 0, T_CAPTION);
       widget_on(g_rowBtn[i], EVT_CLICK, OnBoolToggle, (void*)(size_t)i);
     }
   }
 
-  g_sBtnAdv     = MakeMiniButton(p, 0, 0, 10, 10, L"识别与密码", 15);
-  g_sBtnDefault = MakeMiniButton(p, 0, 0, 10, 10, L"恢复默认", 15);
-  g_sBtnCancel  = MakeMiniButton(p, 0, 0, 10, 10, L"取消", 15);
-  g_sBtnSave    = MakeMiniButton(p, 0, 0, 10, 10, L"保存", 15);
+  /* 底部：弱动作做文字链接靠左，主动作（蓝胶囊）靠右 */
+  g_sBtnAdv     = MakeBtn(p, 0, 0, 100, BTN_H, L"识别与密码", BTN_TEXT_LINK, 0, T_CAPTION);
+  g_sBtnDefault = MakeBtn(p, 0, 0, 90, BTN_H, L"恢复默认", BTN_TEXT_LINK, 0, T_CAPTION);
+  g_sBtnCancel  = MakeBtn(p, 0, 0, BTN_W, BTN_H, L"取消", BTN_PEARL_CAPSULE, 0, T_CAPTION);
+  g_sBtnSave    = MakeBtn(p, 0, 0, BTN_W, BTN_H, L"保存", BTN_PRIMARY_PILL, 0, T_BODY);
   widget_on(g_sBtnAdv,     EVT_CLICK, OnSettingsAdvanced, NULL);
   widget_on(g_sBtnDefault, EVT_CLICK, OnSettingsDefault,  NULL);
   widget_on(g_sBtnCancel,  EVT_CLICK, OnSettingsCancel,   NULL);
@@ -829,48 +890,58 @@ static void BuildSettingsPage(void) {
 }
 
 static void BuildAdvancedPage(void) {
-  widget_t* p = MakePage(STATUS_W, STATUS_H, col(20, 26, 36), 15);
+  widget_t* p = MakePage(STATUS_W, STATUS_H, PAL.parchment, T_CAPTION);
   g_pages[PAGE_ADVANCED] = p;
 
-  g_aTitle = MakeLabel(p, MARGIN, 12, ST_W - 2 * MARGIN, 30, 22, col(235, 240, 250));
+  g_aTitle = MakeLabel(p, ST_COL0, 24, ST_W - 2 * ST_COL0, 28, T_TAGLINE, PAL.ink);
   SetTextW(g_aTitle, L"识别与密码");
-  g_aHint = MakeLabel(p, MARGIN, 44, ST_W - 2 * MARGIN, 20, 13, col(150, 160, 175));
+  g_aHint = MakeLabel(p, ST_COL0, 56, ST_W - 2 * ST_COL0, 18, T_FINE, PAL.ink48);
   SetTextW(g_aHint, L"截图会送给下面这个模型识别；解锁密码只保存 PBKDF2 哈希，不保存明文");
 
-  g_aUrlLabel = MakeLabel(p, MARGIN, 80, ST_LABEL_W, 30, 14, col(205, 215, 230));
+  /* 卡一：接口地址 / 模型名称 / API 密钥（{component.search-input} 胶囊输入框） */
+  g_aCard1 = view_create(p, ST_COL0, ST_CARD_Y, ST_W - 2 * ST_COL0, 186);
+  StCard(g_aCard1, 0);
+
+  g_aUrlLabel = MakeLabel(p, 0, 0, 10, 10, T_CAPTION, PAL.ink80);
   SetTextW(g_aUrlLabel, L"接口地址");
-  g_aUrlEdit = MakeTextEdit(p, 176, 80, ST_W - MARGIN - 176, 30, 14, 250);
+  g_aUrlEdit = MakeTextEdit(p, 0, 0, 10, 10, T_BODY, 250, 0);
 
-  g_aModelLabel = MakeLabel(p, MARGIN, 124, ST_LABEL_W, 30, 14, col(205, 215, 230));
+  g_aModelLabel = MakeLabel(p, 0, 0, 10, 10, T_CAPTION, PAL.ink80);
   SetTextW(g_aModelLabel, L"模型名称");
-  g_aModelEdit = MakeTextEdit(p, 176, 124, ST_W - MARGIN - 176, 30, 14, 120);
+  g_aModelEdit = MakeTextEdit(p, 0, 0, 10, 10, T_BODY, 120, 0);
 
-  g_aKeyLabel = MakeLabel(p, MARGIN, 168, ST_LABEL_W, 30, 14, col(205, 215, 230));
+  g_aKeyLabel = MakeLabel(p, 0, 0, 10, 10, T_CAPTION, PAL.ink80);
   SetTextW(g_aKeyLabel, L"API 密钥");
-  g_aKeyEdit = MakeTextEdit(p, 176, 168, ST_W - MARGIN - 176, 30, 14, 120);
+  g_aKeyEdit = MakeTextEdit(p, 0, 0, 10, 10, T_BODY, 120, 0);
 
-  g_aPwNote = MakeLabel(p, MARGIN, 214, ST_W - 2 * MARGIN, 20, 14, col(150, 160, 175));
+  /* 卡二：改解锁密码 */
+  g_aCard2 = view_create(p, ST_COL0, 280, ST_W - 2 * ST_COL0, 86);
+  StCard(g_aCard2, 0);
+
+  g_aPwNote = MakeLabel(p, 0, 0, 10, 10, T_FINE, PAL.ink48);
   SetTextW(g_aPwNote, L"修改解锁密码（留空表示不修改）");
 
-  g_aPw1Label = MakeLabel(p, MARGIN, 244, ST_LABEL_W, 30, 14, col(205, 215, 230));
+  g_aPw1Label = MakeLabel(p, 0, 0, 10, 10, T_CAPTION, PAL.ink80);
   SetTextW(g_aPw1Label, L"新密码");
-  g_aPw1Edit = MakeEdit(p, 176, 244, 240, 30, 16);
+  g_aPw1Edit = MakeEdit(p, 0, 0, 10, 10, T_BODY, 0);
 
-  g_aPw2Label = MakeLabel(p, MARGIN, 288, ST_LABEL_W, 30, 14, col(205, 215, 230));
+  g_aPw2Label = MakeLabel(p, 0, 0, 10, 10, T_CAPTION, PAL.ink80);
   SetTextW(g_aPw2Label, L"确认新密码");
-  g_aPw2Edit = MakeEdit(p, 176, 288, 240, 30, 16);
+  g_aPw2Edit = MakeEdit(p, 0, 0, 10, 10, T_BODY, 0);
 
-  g_aDataLabel = MakeCenterLabel(p, MARGIN, 330, ST_W - 2 * MARGIN, 28, 13,
-                                 col(120, 200, 255));
+  g_aDataLabel = MakeLabel(p, 0, 0, 10, 10, T_FINE, PAL.ink48);
   SetTextW(g_aDataLabel, g_logDir);
 
-  g_aMsg = MakeLabel(p, MARGIN, 388, ST_W - 2 * MARGIN, 20, 13, col(255, 150, 150));
+  g_aMsg = MakeLabel(p, ST_COL0, 372, ST_W - 2 * ST_COL0, 20, T_FINE, PAL.error);
 
-  g_aBtnBack = MakeMiniButton(p, 0, 0, 10, 10, L"返回", 15);
-  g_aBtnData = MakeMiniButton(p, 0, 0, 10, 10, L"打开日志目录", 15);
-  g_aBtnSave = MakeMiniButton(p, 0, 0, 10, 10, L"保存", 15);
-  g_aBtnPresets = MakeMiniButton(p, 0, 0, 10, 10, L"常用接口", 13);
-  g_aBtnModels  = MakeMiniButton(p, 0, 0, 10, 10, L"获取模型", 13);
+  g_aRule = view_create(p, ST_COL0, ST_BAR_Y, ST_W - 2 * ST_COL0, 1);
+  StHairline(g_aRule, 0);
+
+  g_aBtnBack = MakeBtn(p, 0, 0, BTN_W, BTN_H, L"返回", BTN_PEARL_CAPSULE, 0, T_CAPTION);
+  g_aBtnData = MakeBtn(p, 0, 0, 110, BTN_H, L"打开日志目录", BTN_TEXT_LINK, 0, T_CAPTION);
+  g_aBtnSave = MakeBtn(p, 0, 0, BTN_W, BTN_H, L"保存", BTN_PRIMARY_PILL, 0, T_BODY);
+  g_aBtnPresets = MakeBtn(p, 0, 0, 96, 40, L"常用接口", BTN_CHIP, 0, T_CAPTION);
+  g_aBtnModels  = MakeBtn(p, 0, 0, 96, 40, L"获取模型", BTN_CHIP, 0, T_CAPTION);
   widget_on(g_aBtnPresets, EVT_CLICK, OnPresetsOpenClick, NULL);
   widget_on(g_aBtnModels,  EVT_CLICK, OnModelsListClick,  NULL);
   widget_on(g_aBtnBack, EVT_CLICK, OnAdvancedBack, NULL);
@@ -880,76 +951,102 @@ static void BuildAdvancedPage(void) {
 
 static void ApplyLayoutSettings(int W, int H) {
   int i;
-  int y0 = 74;
-  int bw = (W - 2 * MARGIN - 3 * GAP) / 4;
-  int total = 4 * bw + 3 * GAP;
-  int x0 = (W - total) / 2;
-  int by = H - 14 - BTN_H;
+  int saveX = ST_W - ST_COL0 - BTN_W;
+  int ctlW  = ST_STEP_W * 2 + ST_NUM_W + 8;
+  (void)W;
+  (void)H;
 
-  widget_move_resize(g_sTitle, MARGIN, 12, W - 2 * MARGIN, 30);
-  widget_move_resize(g_sHint,  MARGIN, 44, W - 2 * MARGIN, 20);
-  widget_move_resize(g_sMsg,   MARGIN, by - 24, W - 2 * MARGIN, 20);
+  widget_move_resize(g_sTitle, ST_COL0, 24, ST_W - 2 * ST_COL0, 28);
+  widget_move_resize(g_sHint,  ST_COL0, 56, ST_W - 2 * ST_COL0, 18);
+  widget_move_resize(g_sMsg,   ST_COL0, 370, ST_W - 2 * ST_COL0, 18);
+  widget_move_resize(g_sRule,  ST_COL0, ST_BAR_Y, ST_W - 2 * ST_COL0, 1);
+  widget_move_resize(g_sCardL, ST_COL0, ST_CARD_Y, ST_COL_W, ST_CARD_H);
+  widget_move_resize(g_sCardR, ST_COL1, ST_CARD_Y, ST_COL_W, ST_CARD_H);
 
   for (i = 0; i < ST_ROW_N; i++) {
     int col = (i < 8) ? 0 : 1;
     int r   = (i < 8) ? i : (i - 8);
-    int x   = (col == 0) ? ST_COL0 : (W - MARGIN - ST_COL_W);
-    int y   = y0 + r * ST_ROW_H;
-    widget_move_resize(g_rowLabel[i], x, y, ST_LABEL_W, 30);
+    int cx  = (col == 0) ? ST_COL0 : ST_COL1;
+    int y   = ST_CARD_Y + SP_SM + r * ST_ROW_H;
+    widget_move_resize(g_rowLabel[i], cx + SP_MD, y, ST_LABEL_W, 30);
     if (kRows[i].kind == ROW_NUM) {
-      int mx = x + ST_LABEL_W;
-      widget_move_resize(g_rowMinus[i], mx, y + 2, ST_STEP_W, 26);
-      widget_move_resize(g_rowVal[i],   mx + ST_STEP_W + 4, y, ST_NUM_W, 30);
-      widget_move_resize(g_rowPlus[i],  mx + ST_STEP_W + ST_NUM_W + 8, y + 2, ST_STEP_W, 26);
+      int mx = cx + ST_COL_W - SP_MD - ctlW;
+      widget_move_resize(g_rowMinus[i], mx, y + 1, ST_STEP_W, ST_STEP_W);
+      widget_move_resize(g_rowVal[i],   mx + ST_STEP_W + 4, y + 1, ST_NUM_W, 30);
+      widget_move_resize(g_rowPlus[i],  mx + ST_STEP_W + 4 + ST_NUM_W + 4, y + 1,
+                         ST_STEP_W, ST_STEP_W);
+      RChip(g_rowMinus[i]);
+      RChip(g_rowPlus[i]);
     } else {
-      widget_move_resize(g_rowBtn[i], x + ST_LABEL_W, y + 2, 84, 26);
+      widget_move_resize(g_rowBtn[i], cx + ST_COL_W - SP_MD - 72, y + 1, 72, 30);
+      RPill(g_rowBtn[i]);
     }
   }
 
-  widget_move_resize(g_sBtnAdv,     x0, by, bw, BTN_H);
-  widget_move_resize(g_sBtnDefault, x0 + bw + GAP, by, bw, BTN_H);
-  widget_move_resize(g_sBtnCancel,  x0 + 2 * (bw + GAP), by, bw, BTN_H);
-  widget_move_resize(g_sBtnSave,    x0 + 3 * (bw + GAP), by, bw, BTN_H);
+  widget_move_resize(g_sBtnAdv,     ST_COL0,       ST_BTN_Y, 100, BTN_H);
+  widget_move_resize(g_sBtnDefault, ST_COL0 + 108, ST_BTN_Y, 90,  BTN_H);
+  widget_move_resize(g_sBtnCancel,  saveX - GAP - BTN_W, ST_BTN_Y, BTN_W, BTN_H);
+  widget_move_resize(g_sBtnSave,    saveX,         ST_BTN_Y, BTN_W, BTN_H);
+  RPill(g_sBtnSave);
 }
 
 static void ApplyLayoutAdvanced(int W, int H) {
-  int ew = W - MARGIN - 176 - 100;   /* 右侧留 100 给「常用接口 / 获取模型」按钮 */
-  int bw = (W - 2 * MARGIN - 2 * GAP) / 3;
-  int total = 3 * bw + 2 * GAP;
-  int x0 = (W - total) / 2;
-  int by = H - 14 - BTN_H;
-  int bx = W - MARGIN - 94;
+  int ix    = ST_COL0 + SP_MD;              /* 卡内左边距 */
+  int iw    = ST_W - 2 * ST_COL0 - 2 * SP_MD; /* 卡内可用宽 */
+  int chipW = 96;
+  int fw    = iw - chipW - SP_XS;
+  int colW  = (iw - SP_XS) / 2;
+  int saveX = ST_W - ST_COL0 - BTN_W;
+  (void)W;
+  (void)H;
 
-  widget_move_resize(g_aTitle, MARGIN, 12, W - 2 * MARGIN, 30);
-  widget_move_resize(g_aHint,  MARGIN, 44, W - 2 * MARGIN, 20);
-  widget_move_resize(g_aUrlLabel, MARGIN, 80, ST_LABEL_W, 30);
-  widget_move_resize(g_aUrlEdit,  176, 80, ew, 30);
-  widget_move_resize(g_aBtnPresets, bx, 80, 94, 30);
-  widget_move_resize(g_aModelLabel, MARGIN, 124, ST_LABEL_W, 30);
-  widget_move_resize(g_aModelEdit,  176, 124, ew, 30);
-  widget_move_resize(g_aBtnModels, bx, 124, 94, 30);
-  widget_move_resize(g_aKeyLabel, MARGIN, 168, ST_LABEL_W, 30);
-  widget_move_resize(g_aKeyEdit,  176, 168, ew, 30);
-  widget_move_resize(g_aPwNote, MARGIN, 214, W - 2 * MARGIN, 20);
-  widget_move_resize(g_aPw1Label, MARGIN, 244, ST_LABEL_W, 30);
-  widget_move_resize(g_aPw1Edit,  176, 244, 240, 30);
-  widget_move_resize(g_aPw2Label, MARGIN, 288, ST_LABEL_W, 30);
-  widget_move_resize(g_aPw2Edit,  176, 288, 240, 30);
-  widget_move_resize(g_aDataLabel, MARGIN, 326, W - 2 * MARGIN, 28);
-  widget_move_resize(g_aMsg, MARGIN, by - 24, W - 2 * MARGIN, 20);
+  widget_move_resize(g_aTitle, ST_COL0, 24, ST_W - 2 * ST_COL0, 28);
+  widget_move_resize(g_aHint,  ST_COL0, 56, ST_W - 2 * ST_COL0, 18);
+  widget_move_resize(g_aMsg,   ST_COL0, 374, ST_W - 2 * ST_COL0, 18);
+  widget_move_resize(g_aRule,  ST_COL0, ST_BAR_Y, ST_W - 2 * ST_COL0, 1);
+  widget_move_resize(g_aCard1, ST_COL0, ST_CARD_Y, ST_W - 2 * ST_COL0, 186);
+  widget_move_resize(g_aCard2, ST_COL0, 282, ST_W - 2 * ST_COL0, 88);
 
-  widget_move_resize(g_aBtnData, x0, by, bw, BTN_H);
-  widget_move_resize(g_aBtnBack, x0 + bw + GAP, by, bw, BTN_H);
-  widget_move_resize(g_aBtnSave, x0 + 2 * (bw + GAP), by, bw, BTN_H);
+  /* 卡一：标签在上（16）+ 胶囊输入框在下（36），行距 58，底部留 10 */
+  widget_move_resize(g_aUrlLabel, ix, 94, iw, 16);
+  widget_move_resize(g_aUrlEdit,  ix, 110, fw, 36);
+  widget_move_resize(g_aBtnPresets, ix + iw - chipW, 110, chipW, 36);
+  widget_move_resize(g_aModelLabel, ix, 152, iw, 16);
+  widget_move_resize(g_aModelEdit,  ix, 168, fw, 36);
+  widget_move_resize(g_aBtnModels,  ix + iw - chipW, 168, chipW, 36);
+  widget_move_resize(g_aKeyLabel, ix, 210, iw, 16);
+  widget_move_resize(g_aKeyEdit,  ix, 226, iw, 36);
+
+  /* 卡二：两个密码框并排（标签 16 + 输入框 36，不再叠在一起） */
+  widget_move_resize(g_aPwNote,  ix, 290, iw, 14);
+  widget_move_resize(g_aPw1Label, ix, 308, colW, 16);
+  widget_move_resize(g_aPw1Edit,  ix, 324, colW, 36);
+  widget_move_resize(g_aPw2Label, ix + colW + SP_XS, 308, colW, 16);
+  widget_move_resize(g_aPw2Edit,  ix + colW + SP_XS, 324, colW, 36);
+
+  widget_move_resize(g_aBtnData, ST_COL0, ST_BTN_Y, 110, BTN_H);
+  widget_move_resize(g_aDataLabel, ST_COL0 + 122, ST_BTN_Y + 11, 280, 18);
+  widget_move_resize(g_aBtnBack, saveX - GAP - BTN_W, ST_BTN_Y, BTN_W, BTN_H);
+  widget_move_resize(g_aBtnSave, saveX, ST_BTN_Y, BTN_W, BTN_H);
+
+  RPill(g_aUrlEdit);
+  RPill(g_aModelEdit);
+  RPill(g_aKeyEdit);
+  RPill(g_aPw1Edit);
+  RPill(g_aPw2Edit);
+  RPill(g_aBtnPresets);
+  RPill(g_aBtnModels);
+  RPill(g_aBtnSave);
+  RPill(g_aBtnBack);
 }
 
 /* ============ 常用接口（PAGE_PRESETS）/ 模型列表（PAGE_MODELS） ============ */
 
 #define LIST_BTN_MAX 16
 
-static widget_t *g_pTitle, *g_pMsg, *g_pBack;
+static widget_t *g_pTitle, *g_pMsg, *g_pBack, *g_pRule;
 static widget_t *g_pBtn[LIST_BTN_MAX];
-static widget_t *g_mTitle, *g_mMsg, *g_mBack, *g_mFetch;
+static widget_t *g_mTitle, *g_mMsg, *g_mBack, *g_mFetch, *g_mRule, *g_mEmpty;
 static widget_t *g_mBtn[LIST_BTN_MAX];
 static WCHAR     g_modelIds[LIST_BTN_MAX][128];
 static int       g_modelCount = 0;
@@ -966,6 +1063,11 @@ static void ModelsApplyList(void) {
     } else {
       widget_set_visible(g_mBtn[i], FALSE);
     }
+  }
+  /* 空列表时给一句说明，不要让整页空着（DESIGN.md：留白也要有意图） */
+  if (g_mEmpty != NULL) {
+    widget_set_visible(g_mEmpty, g_modelCount == 0 ? TRUE : FALSE);
+    widget_set_sensitive(g_mEmpty, g_modelCount == 0 ? TRUE : FALSE);
   }
 }
 
@@ -1063,83 +1165,122 @@ static ret_t OnModelsListClick(void* ctx, event_t* e) {
 static void BuildPresetsPage(void) {
   int i;
   int n = ApiPresetCount();
-  widget_t* p = MakePage(STATUS_W, STATUS_H, col(20, 26, 36), 15);
+  widget_t* p = MakePage(STATUS_W, STATUS_H, PAL.parchment, T_CAPTION);
   g_pages[PAGE_PRESETS] = p;
 
-  g_pTitle = MakeLabel(p, MARGIN, 12, ST_W - 2 * MARGIN, 30, 22, col(235, 240, 250));
+  g_pTitle = MakeLabel(p, ST_COL0, 24, ST_W - 2 * ST_COL0, 28, T_TAGLINE, PAL.ink);
   SetTextW(g_pTitle, L"常用接口（点一下填入）");
-  g_pMsg = MakeLabel(p, MARGIN, 46, ST_W - 2 * MARGIN, 20, 13, col(150, 160, 175));
+  g_pMsg = MakeLabel(p, ST_COL0, 56, ST_W - 2 * ST_COL0, 18, T_FINE, PAL.ink48);
   SetTextW(g_pMsg, L"选完回到上一页点「保存」才生效；要别的地址就在接口地址里直接手写");
 
+  g_pRule = view_create(p, ST_COL0, ST_BAR_Y, ST_W - 2 * ST_COL0, 1);
+  StHairline(g_pRule, 0);
+
+  /* 每个预置就是一个选项胶囊（{component.configurator-option-chip}） */
   for (i = 0; i < n && i < LIST_BTN_MAX; i++) {
-    g_pBtn[i] = MakeMiniButton(p, 0, 0, 10, 10, ApiPresetAt(i)->name, 13);
+    g_pBtn[i] = MakeBtn(p, 0, 0, 10, 34, ApiPresetAt(i)->name, BTN_CHIP, 0, T_CAPTION);
     widget_on(g_pBtn[i], EVT_CLICK, OnPresetClick, (void*)(INT_PTR)i);
   }
-  g_pBack = MakeMiniButton(p, 0, 0, 10, 10, L"返回", 15);
+  g_pBack = MakeBtn(p, 0, 0, BTN_W, BTN_H, L"返回", BTN_PEARL_CAPSULE, 0, T_CAPTION);
   widget_on(g_pBack, EVT_CLICK, OnPresetsBack, NULL);
 }
 
 static void ApplyLayoutPresets(int W, int H) {
   int i, n = ApiPresetCount();
   int cols = (n > 8) ? 2 : 1;
-  int gap = 10;
-  int bw = (W - 2 * MARGIN - (cols - 1) * gap) / cols;
+  int gap = SP_XS;
   int rows = (n + cols - 1) / cols;
-  int avail = H - 84 - 50;
-  int bh = (rows > 0) ? (avail / rows) - gap : 30;
-  int by = 78;
+  int bw = (ST_W - 2 * ST_COL0 - (cols - 1) * gap) / cols;
+  int area = 288;                       /* 88 .. 376 */
+  int by = 88;
+  int bh = 34;
+  (void)W;
+  (void)H;
 
-  if (bh > 34) bh = 34;
-  if (bh < 24) bh = 24;
+  if (rows > 0) {
+    bh = (area - (rows - 1) * gap) / rows;
+    if (bh > 34) bh = 34;
+    if (bh < 26) bh = 26;
+  }
 
-  if (g_pTitle) widget_move_resize(g_pTitle, MARGIN, 12, W - 2 * MARGIN, 30);
-  if (g_pMsg)   widget_move_resize(g_pMsg,   MARGIN, 46, W - 2 * MARGIN, 20);
+  if (g_pTitle) widget_move_resize(g_pTitle, ST_COL0, 24, ST_W - 2 * ST_COL0, 28);
+  if (g_pMsg)   widget_move_resize(g_pMsg,   ST_COL0, 56, ST_W - 2 * ST_COL0, 18);
+  if (g_pRule)  widget_move_resize(g_pRule,  ST_COL0, ST_BAR_Y, ST_W - 2 * ST_COL0, 1);
   for (i = 0; i < n && i < LIST_BTN_MAX; i++) {
     int r = i / cols, c = i % cols;
-    if (g_pBtn[i]) widget_move_resize(g_pBtn[i], MARGIN + c * (bw + gap), by + r * (bh + gap), bw, bh);
+    if (g_pBtn[i]) {
+      widget_move_resize(g_pBtn[i], ST_COL0 + c * (bw + gap), by + r * (bh + gap), bw, bh);
+      RPill(g_pBtn[i]);
+    }
   }
-  if (g_pBack) widget_move_resize(g_pBack, MARGIN, H - 12 - 30, 100, 30);
+  if (g_pBack) {
+    widget_move_resize(g_pBack, ST_W - ST_COL0 - BTN_W, ST_BTN_Y, BTN_W, BTN_H);
+    RPill(g_pBack);
+  }
 }
 
 static void BuildModelsPage(void) {
   int i;
-  widget_t* p = MakePage(STATUS_W, STATUS_H, col(20, 26, 36), 15);
+  widget_t* p = MakePage(STATUS_W, STATUS_H, PAL.parchment, T_CAPTION);
   g_pages[PAGE_MODELS] = p;
 
-  g_mTitle = MakeLabel(p, MARGIN, 12, ST_W - 2 * MARGIN, 30, 22, col(235, 240, 250));
+  g_mTitle = MakeLabel(p, ST_COL0, 24, ST_W - 2 * ST_COL0, 28, T_TAGLINE, PAL.ink);
   SetTextW(g_mTitle, L"选择模型");
-  g_mMsg = MakeLabel(p, MARGIN, 46, ST_W - 2 * MARGIN, 40, 13, col(150, 160, 175));
+  g_mMsg = MakeLabel(p, ST_COL0, 56, ST_W - 2 * ST_COL0, 30, T_FINE, PAL.ink48);
   SetTextW(g_mMsg, L"点「获取列表」从当前接口读取（用上面填的接口地址和密钥）");
 
+  g_mRule = view_create(p, ST_COL0, ST_BAR_Y, ST_W - 2 * ST_COL0, 1);
+  StHairline(g_mRule, 0);
+
+  g_mEmpty = MakeLabel(p, ST_COL0, 180, ST_W - 2 * ST_COL0, 22, T_CAPTION, PAL.ink48);
+  widget_set_style_int(g_mEmpty, "text_align_h", ALIGN_H_CENTER);
+  SetTextW(g_mEmpty, L"还没有模型列表：点右下角「获取列表」，从上面填的接口读");
   for (i = 0; i < LIST_BTN_MAX; i++) {
-    g_mBtn[i] = MakeMiniButton(p, 0, 0, 10, 10, L"", 13);
+    g_mBtn[i] = MakeBtn(p, 0, 0, 10, 30, L"", BTN_CHIP, 0, T_CAPTION);
     widget_set_visible(g_mBtn[i], FALSE);
     widget_on(g_mBtn[i], EVT_CLICK, OnModelClick, (void*)(INT_PTR)i);
   }
-  g_mFetch = MakeMiniButton(p, 0, 0, 10, 10, L"获取列表", 15);
-  g_mBack  = MakeMiniButton(p, 0, 0, 10, 10, L"返回", 15);
+  g_mFetch = MakeBtn(p, 0, 0, BTN_W, BTN_H, L"获取列表", BTN_PRIMARY_PILL, 0, T_BODY);
+  g_mBack  = MakeBtn(p, 0, 0, BTN_W, BTN_H, L"返回",   BTN_PEARL_CAPSULE, 0, T_CAPTION);
   widget_on(g_mFetch, EVT_CLICK, OnModelsFetchClick, NULL);
   widget_on(g_mBack,  EVT_CLICK, OnModelsBack, NULL);
 }
 
 static void ApplyLayoutModels(int W, int H) {
-  int i, cols = 2, gap = 10, by = 92;
-  int bw = (W - 2 * MARGIN - gap) / cols;
+  int i, cols = 2, gap = SP_XS, by = 96;
+  int bw = (ST_W - 2 * ST_COL0 - gap) / cols;
   int rows = LIST_BTN_MAX / cols;
-  int avail = H - by - 52;
-  int bh = (rows > 0) ? (avail / rows) - 8 : 30;
+  int area = 280;                       /* 96 .. 376 */
+  int bh = 30;
+  int saveX = ST_W - ST_COL0 - BTN_W;
+  (void)W;
+  (void)H;
 
-  if (bh > 30) bh = 30;
-  if (bh < 20) bh = 20;
+  if (rows > 0) {
+    bh = (area - (rows - 1) * gap) / rows;
+    if (bh > 30) bh = 30;
+    if (bh < 24) bh = 24;
+  }
 
-  if (g_mTitle) widget_move_resize(g_mTitle, MARGIN, 12, W - 2 * MARGIN, 30);
-  if (g_mMsg)   widget_move_resize(g_mMsg,   MARGIN, 46, W - 2 * MARGIN, 40);
+  if (g_mTitle) widget_move_resize(g_mTitle, ST_COL0, 24, ST_W - 2 * ST_COL0, 28);
+  if (g_mMsg)   widget_move_resize(g_mMsg,   ST_COL0, 56, ST_W - 2 * ST_COL0, 30);
+  if (g_mRule)  widget_move_resize(g_mRule,  ST_COL0, ST_BAR_Y, ST_W - 2 * ST_COL0, 1);
+  if (g_mEmpty) widget_move_resize(g_mEmpty, ST_COL0, by + area / 2 - 11, ST_W - 2 * ST_COL0, 22);
   for (i = 0; i < LIST_BTN_MAX; i++) {
     int r = i / cols, c = i % cols;
-    if (g_mBtn[i]) widget_move_resize(g_mBtn[i], MARGIN + c * (bw + gap), by + r * (bh + 8), bw, bh);
+    if (g_mBtn[i]) {
+      widget_move_resize(g_mBtn[i], ST_COL0 + c * (bw + gap), by + r * (bh + gap), bw, bh);
+      RPill(g_mBtn[i]);
+    }
   }
-  if (g_mFetch) widget_move_resize(g_mFetch, MARGIN, H - 12 - 30, 110, 30);
-  if (g_mBack)  widget_move_resize(g_mBack,  MARGIN + 122, H - 12 - 30, 100, 30);
+  if (g_mFetch) {
+    widget_move_resize(g_mFetch, saveX, ST_BTN_Y, BTN_W, BTN_H);
+    RPill(g_mFetch);
+  }
+  if (g_mBack) {
+    widget_move_resize(g_mBack, saveX - GAP - BTN_W, ST_BTN_Y, BTN_W, BTN_H);
+    RPill(g_mBack);
+  }
 }
 
 static void RefreshSettings(void) {
@@ -1153,7 +1294,10 @@ static void RefreshSettings(void) {
       if (g_rowMinus[i]) widget_set_sensitive(g_rowMinus[i], v > kRows[i].min);
       if (g_rowPlus[i])  widget_set_sensitive(g_rowPlus[i],  v < kRows[i].max);
     } else if (g_rowBtn[i]) {
-      SetTextW(g_rowBtn[i], *kRows[i].field ? L"开" : L"关");
+      int on = *kRows[i].field ? 1 : 0;
+      SetTextW(g_rowBtn[i], on ? L"开" : L"关");
+      /* 选中态：描边升级成 2px Focus Blue（不换底色，不加第二种强调色） */
+      StButton(g_rowBtn[i], on ? BTN_CHIP_ON : BTN_CHIP, 0);
     }
   }
 }
@@ -1394,7 +1538,6 @@ static widget_t* g_warnTitle = NULL;
 static widget_t* g_warnBig = NULL;
 static widget_t* g_warnHint = NULL;
 static widget_t* g_warnBtn = NULL;
-static widget_t* g_warnBar = NULL;
 static int g_warnWasHidden = 0;   /* 提醒时把窗口从托盘弹出来了，关掉后要再收回去 */
 static int g_warnOnTop = 0;       /* 提醒期间临时置顶，保证不被别的窗口盖住 */
 
@@ -1428,33 +1571,32 @@ static ret_t OnWarnClose(void* ctx, event_t* e) {
 }
 
 static void BuildWarnPage(void) {
-  widget_t* p = MakePage(STATUS_W, STATUS_H, col(28, 24, 18), 16);
+  /* 提醒不靠第二种强调色：整页换成深色块 {colors.surface-tile-1}，
+     “换表面”本身就是强调（DESIGN.md：the color change IS the divider） */
+  widget_t* p = MakePage(STATUS_W, STATUS_H, PAL.tile1, T_CAPTION);
   g_pages[PAGE_WARN] = p;
 
-  /* 顶部一条琥珀色横条，一眼能看出是"提醒"而不是出错 */
-  g_warnBar = view_create(p, 0, 0, STATUS_W, 4);
-  widget_set_style_color(g_warnBar, "bg_color", col(255, 176, 60));
-
-  g_warnTitle = MakeLabel(p, MARGIN, 18, STATUS_W - 2 * MARGIN, 30, 21, col(255, 196, 110));
+  g_warnTitle = MakeLabel(p, MARGIN, 24, STATUS_W - 2 * MARGIN, 28, T_TAGLINE, PAL.onDark);
   SetTextW(g_warnTitle, L"马上要休息了");
 
-  g_warnBig = MakeLabel(p, MARGIN, 50, STATUS_W - 2 * MARGIN, 62, 44, col(255, 255, 255));
+  g_warnBig = MakeLabel(p, MARGIN, 58, STATUS_W - 2 * MARGIN, 48, T_DISP_LG, PAL.onDark);
   SetTextW(g_warnBig, L"05:00");
 
-  g_warnHint = MakeLabel(p, MARGIN, 116, STATUS_W - 2 * MARGIN, 26, 15, col(196, 186, 168));
+  g_warnHint = MakeLabel(p, MARGIN, 112, STATUS_W - 2 * MARGIN, 20, T_CAPTION, PAL.bodyMuted);
   SetTextW(g_warnHint, L"到点会自动锁屏，先把手头的事收个尾");
 
-  g_warnBtn = MakeButton(p, STATUS_W - MARGIN - 132, STATUS_H - 14 - BTN_H, 132, BTN_H, L"知道了");
+  g_warnBtn = MakeBtn(p, STATUS_W - MARGIN - 132, STATUS_H - MARGIN - BTN_H, 132, BTN_H,
+                      L"知道了", BTN_PRIMARY_PILL, 1, T_BODY);
   widget_on(g_warnBtn, EVT_CLICK, OnWarnClose, NULL);
 }
 
 static void ApplyLayoutWarn(int W, int H) {
   if (g_pages[PAGE_WARN] == NULL) return;
-  widget_move_resize(g_warnBar,   0, 0, W, 4);
-  widget_move_resize(g_warnTitle, MARGIN, 18, W - 2 * MARGIN, 30);
-  widget_move_resize(g_warnBig,   MARGIN, 50, W - 2 * MARGIN, 62);
-  widget_move_resize(g_warnHint,  MARGIN, 116, W - 2 * MARGIN, 26);
-  widget_move_resize(g_warnBtn,   W - MARGIN - 132, H - 14 - BTN_H, 132, BTN_H);
+  widget_move_resize(g_warnTitle, MARGIN, 24, W - 2 * MARGIN, 28);
+  widget_move_resize(g_warnBig,   MARGIN, 58, W - 2 * MARGIN, 48);
+  widget_move_resize(g_warnHint,  MARGIN, 112, W - 2 * MARGIN, 20);
+  widget_move_resize(g_warnBtn,   W - MARGIN - 132, H - MARGIN - BTN_H, 132, BTN_H);
+  RPill(g_warnBtn);
 }
 
 static void WarnTick(void) {
@@ -1541,69 +1683,74 @@ static void LayoutPage(int page) {
   ApplyLayoutPresets(ST_W, ST_H);
   ApplyLayoutModels(ST_W, ST_H);
 
-  /* 状态页：三个按钮按窗口宽度均分（左右留 MARGIN，按钮之间留 GAP），
-     否则按钮挤在左边、右边空一大块，看着不协调。 */
+  /* 状态页：按 {typography.*} 的阶排（小标签 12 / 显示级 40），
+     底部三个按钮按 Apple 的语法分等级：主动作蓝胶囊靠右，
+     次级 pearl 胶囊，弱动作用文字链接，不再是一排同样大的方块。 */
   {
-    int by = H - 14 - BTN_H;
-    int bw = (W - 2 * MARGIN - 2 * GAP) / 3;
-    int total, x0;
-    if (bw > 150) bw = 150;
-    if (bw < 80) bw = 80;
-    total = 3 * bw + 2 * GAP;
-    x0 = (W - total) / 2;
-    if (x0 < 6) x0 = 6;
-    widget_move_resize(g_lblHead, MARGIN, 14, W - 2 * MARGIN, 32);
-    widget_move_resize(g_lblBig,  MARGIN, 50, W - 2 * MARGIN, 58);
-    widget_move_resize(g_barBg,   MARGIN, 112, W - 2 * MARGIN, 8);
-    widget_move_resize(g_lblL1,   MARGIN, 128, W - 2 * MARGIN, 26);
-    widget_move_resize(g_lblL2,   MARGIN, 154, W - 2 * MARGIN, 26);
-    widget_move_resize(g_btnRest,   x0, by, bw, BTN_H);
-    widget_move_resize(g_btnReload, x0 + bw + GAP, by, bw, BTN_H);
-    widget_move_resize(g_btnParent, x0 + 2 * (bw + GAP), by, bw, BTN_H);
+    int by = H - MARGIN - BTN_H;
+    int wParent = 120, wRest = 104, wReload = 92;
+    int xParent = W - MARGIN - wParent;
+    int xRest   = xParent - GAP - wRest;
+    int xReload = xRest - GAP - wReload;
+    if (xReload < MARGIN) xReload = MARGIN;
+    widget_move_resize(g_lblHead, MARGIN, 12, W - 2 * MARGIN, 20);
+    widget_move_resize(g_lblBig,  MARGIN, 34, W - 2 * MARGIN, 48);
+    widget_move_resize(g_barBg,   MARGIN, 92, W - 2 * MARGIN, 6);
+    widget_move_resize(g_lblL1,   MARGIN, 106, W - 2 * MARGIN, 20);
+    widget_move_resize(g_lblL2,   MARGIN, 126, W - 2 * MARGIN, 20);
+    StRadius(g_barBg, 3);
+    widget_move_resize(g_btnReload, xReload, by, wReload, BTN_H);
+    widget_move_resize(g_btnRest,   xRest,   by, wRest,   BTN_H);
+    widget_move_resize(g_btnParent, xParent, by, wParent, BTN_H);
+    RPill(g_btnParent);
+    StRadius(g_btnRest, R_MD);
   }
 
   {
-    int by  = H - 16 - BTN_H;
+    int by  = H - MARGIN - BTN_H;
     int ccx = W - MARGIN - BTN_W;
     int okx = ccx - GAP - BTN_W;
-    widget_move_resize(g_pTitle, MARGIN, 12, W - 2 * MARGIN, 34);
-    widget_move_resize(g_pText,  MARGIN, 50, W - 2 * MARGIN, 26);
-    widget_move_resize(g_pLabel, MARGIN, 84, 100, 30);
-    widget_move_resize(g_pEdit,  MARGIN + 106, 84, W - 2 * MARGIN - 106, 30);
-    widget_move_resize(g_pErr,   MARGIN, 124, W - 2 * MARGIN, 26);
+    widget_move_resize(g_pvTitle, MARGIN, 24, W - 2 * MARGIN, 28);
+    widget_move_resize(g_pText,   MARGIN, 58, W - 2 * MARGIN, 22);
+    widget_move_resize(g_pLabel,  MARGIN, 88, W - 2 * MARGIN, 18);
+    widget_move_resize(g_pEdit,   MARGIN, 108, W - 2 * MARGIN, 40);
+    widget_move_resize(g_pErr,    MARGIN, 154, W - 2 * MARGIN, 20);
     widget_move_resize(g_pOk,     okx, by, BTN_W, BTN_H);
     widget_move_resize(g_pCancel, ccx, by, BTN_W, BTN_H);
+    RPill(g_pEdit);
+    RPill(g_pOk);
+    RPill(g_pCancel);
   }
 
-  /* 锁屏页：矮屏（< 660 逻辑像素高，约 1024x768 及以下）换成紧凑排版，
-     否则倒计时和下面的提示行会撞在一起。字号用 widget_set_style_int 动态改。 */
+  /* 锁屏页：字号取 {typography.*} 阶（全屏倒计时用 EXT 的 T_LOCK_COUNT），
+     矮屏（< 660 逻辑像素高，约 1024x768 及以下）退到 T_HERO 一档。 */
   {
     int compact = (H < 660);
-    int fsTitle  = compact ? 34 : 48;
-    int fsUsed   = compact ? 20 : 26;
-    int fsReason = compact ? 16 : 20;
-    int fsCount  = compact ? 56 : 84;
-    int fsHint   = compact ? 18 : 24;
-    int fsFoot   = compact ? 13 : 16;
-    int hTitle   = compact ? 44 : 62;
-    int hUsed    = compact ? 26 : 36;
-    int hReason  = compact ? 22 : 30;
-    int hCount   = compact ? 70 : 104;
-    int hHint    = compact ? 26 : 34;
-    int hFoot    = compact ? 22 : 28;
-    int ew = compact ? 300 : 340, eh = compact ? 36 : 44;
-    int bw = compact ? 160 : 180, bh = compact ? 34 : 42;
+    int fsTitle  = T_DISP_LG;
+    int fsUsed   = T_BODY;
+    int fsReason = T_LEAD;
+    int fsCount  = compact ? T_HERO : T_LOCK_COUNT;
+    int fsHint   = T_BODY;
+    int fsFoot   = T_FINE;
+    int hTitle   = 52;
+    int hUsed    = 24;
+    int hReason  = 32;
+    int hCount   = compact ? 70 : 116;
+    int hHint    = 26;
+    int hFoot    = 22;
+    int ew = compact ? 300 : 340, eh = PILL_H;
+    int bw = ew, bh = PILL_H;            /* 主动作和输入框同宽，成一列 */
     int yTitle  = (int)(H * (compact ? 0.08 : 0.12));
-    int yUsed   = (int)(H * (compact ? 0.22 : 0.28));
-    int yReason = (int)(H * (compact ? 0.27 : 0.34));
-    int yCount  = (int)(H * (compact ? 0.32 : 0.40));
-    int yHint   = (int)(H * (compact ? 0.47 : 0.55));
-    int ey      = (int)(H * (compact ? 0.56 : 0.62));
-    int yFoot   = (int)(H * (compact ? 0.86 : 0.80));
+    int yUsed   = (int)(H * (compact ? 0.20 : 0.26));
+    int yReason = (int)(H * (compact ? 0.25 : 0.32));
+    int yCount  = (int)(H * (compact ? 0.30 : 0.40));
+    int yHint   = (int)(H * (compact ? 0.47 : 0.56));
+    int ey      = (int)(H * (compact ? 0.56 : 0.63));
+    int yFoot   = (int)(H * (compact ? 0.86 : 0.82));
 
     if (ew > W - 40) ew = W - 40;
     if (bw > W - 40) bw = W - 40;
-    if (ey + eh + bh + 12 > yFoot) ey = yFoot - eh - bh - 12;
+    if (ey + eh + bh + SP_XL > yFoot) ey = yFoot - eh - bh - SP_XL;
     if (ey < yHint + hHint) ey = yHint + hHint;
     if (ey + eh + bh > H) ey = H - eh - bh;
 
@@ -1620,8 +1767,10 @@ static void LayoutPage(int page) {
     widget_move_resize(g_lCount,  0, yCount,  W, hCount);
     widget_move_resize(g_lHint,   0, yHint,   W, hHint);
     widget_move_resize(g_lEdit,   (W - ew) / 2, ey, ew, eh);
-    widget_move_resize(g_lBtn,    (W - bw) / 2, ey + eh + 14, bw, bh);
+    widget_move_resize(g_lBtn,    (W - bw) / 2, ey + eh + SP_XS, bw, bh);
     widget_move_resize(g_lFoot,   0, yFoot,   W, hFoot);
+    RPill(g_lEdit);
+    RPill(g_lBtn);
   }
 
   g_lastW = W;
@@ -1640,21 +1789,21 @@ static void RefreshStatus(void) {
   if (remain < 0) remain = 0;
   warning = (g_cfg.warn_minutes > 0 && remain <= (LONGLONG)g_cfg.warn_minutes * 60000);
 
+  /* 快到点时整页从白卡换成深色块（包括标题、进度条、按钮），
+     而不是把文字改成红色——见 DESIGN.md 的 "alternate surface before adding chrome" */
+  if (g_statusDark != (warning ? 1 : 0)) StatusApplySurface(warning ? 1 : 0);
+
   StringCchPrintfW(head, 160, L"屏幕使用时间管理　%s",
                    g_locked ? L"（锁屏中）"
                             : (g_cinemaMode ? L"（观影模式·暂停计时）"
                                             : (warning ? L"（即将锁屏）" : L"（正常）")));
   SetTextW(g_lblHead, head);
-  widget_set_style_color(g_lblHead, "text_color",
-                         warning ? col(255, 120, 120) : col(235, 240, 250));
 
   {
     LONGLONG rs = remain / 1000;
     StringCchPrintfW(big, 64, L"剩余 %02lld:%02lld", (rs / 60) % 100, rs % 60);
     SetTextW(g_lblBig, big);
   }
-  widget_set_style_color(g_lblBig, "text_color",
-                         warning ? col(255, 150, 90) : col(120, 200, 255));
 
   {
     LONGLONG us = used / 1000;
@@ -1678,7 +1827,9 @@ static void RefreshStatus(void) {
                    lockAt.wHour, lockAt.wMinute, lockAt.wSecond, g_cfg.break_minutes);
   SetTextW(g_lblL2, l2);
 
-  /* 进度条：剩余比例（和「剩余 mm:ss」一致，越用越短，快到时变红） */
+  /* 进度条：剩余比例（和「剩余 mm:ss」一致，越用越短）。
+     填充色用 {colors.ink} / 深色面上用白，轨道用分隔线色——
+     Action Blue 只给可点的控件。 */
   if (g_barFg != NULL) {
     int W = g_win ? g_win->w : STATUS_W;
     int barW = W - 2 * MARGIN;
@@ -1687,9 +1838,9 @@ static void RefreshStatus(void) {
     if (len > 0) fill = (int)((double)remain * barW / (double)len);
     if (fill < 0) fill = 0;
     if (fill > barW) fill = barW;
-    widget_move_resize(g_barFg, 0, 0, fill, 8);
-    widget_set_style_color(g_barFg, "bg_color",
-                           warning ? col(255, 120, 120) : col(120, 200, 255));
+    widget_move_resize(g_barFg, 0, 0, fill, 6);
+    StPage(g_barFg, warning ? PAL.onDark : PAL.ink);
+    StRadius(g_barFg, (fill < 6) ? fill / 2 : 3);
   }
 
   {
@@ -1719,8 +1870,19 @@ static void RefreshLock(void) {
   SetTextW(g_lCount, buf);
 
   SetTextW(g_lHint, g_hint);
-  widget_set_style_color(g_lHint, "text_color",
-                         g_bad ? col(255, 120, 120) : col(200, 210, 225));
+  /* 密码错时的反馈只用文字色（错误态是 DESIGN.md 的 Known Gap，EXT 令牌） */
+  StLabel(g_lHint, T_BODY, g_bad ? PAL.error : PAL.bodyMuted);
+
+  /* 底下一行不重复上面的话，只给一个有用的信息：什么时候自动解锁 */
+  {
+    time_t endSec = time(NULL) + (time_t)((remain + 999) / 1000);
+    struct tm* lt = localtime(&endSec);
+    if (lt != NULL) {
+      StringCchPrintfW(buf, 256, L"不输密码的话，%02d:%02d 自动解锁",
+                       lt->tm_hour, lt->tm_min);
+      SetTextW(g_lFoot, buf);
+    }
+  }
 }
 
 /* ---------------- 动作 ---------------- */
@@ -2187,6 +2349,43 @@ int UiInit(void) {
 void UiRun(void) {
   tk_run();
 }
+
+#ifdef ST_UI_PREVIEW
+/* 预览壳专用的跳页入口（见 ui.h）。只用来验证界面，正式构建里没有这段。 */
+void UiGoto(StPageId page) {
+  switch (page) {
+    case ST_PAGE_LOCK:
+      LockBegin((LONGLONG)g_cfg.break_minutes * 60000, L"预览：强制休息");
+      break;
+    case ST_PAGE_SETTINGS:
+      EnterSettings();
+      break;
+    case ST_PAGE_ADVANCED:
+      EnterSettings();
+      SwitchPage(PAGE_ADVANCED);
+      break;
+    case ST_PAGE_PRESETS:
+      EnterSettings();
+      SwitchPage(PAGE_PRESETS);
+      break;
+    case ST_PAGE_MODELS:
+      EnterSettings();
+      SwitchPage(PAGE_MODELS);
+      break;
+    case ST_PAGE_WARN:
+      g_usageMs = g_sessionLenMs - 150000;  /* 剩 2:30，正落在提醒窗口里 */
+      WarnTick();
+      break;
+    case ST_PAGE_PARENT:
+      DoParent();
+      break;
+    default:
+      SwitchPage(PAGE_STATUS);
+      break;
+  }
+  if (g_win) widget_invalidate_force(g_win, NULL);
+}
+#endif
 
 void UiShutdown(void) {
   TrayRemove();
