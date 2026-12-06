@@ -14,6 +14,11 @@ $ErrorActionPreference = 'Stop'
 
 $Here    = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Gcc     = 'D:\w64devkit\bin\gcc.exe'
+if (-not (Test-Path -LiteralPath $Gcc -PathType Leaf)) {
+    # Same fallback as build.ps1: CI (MSYS2 mingw64) and any other MinGW install put gcc on PATH.
+    $cmd = Get-Command gcc -ErrorAction SilentlyContinue
+    if ($cmd) { $Gcc = $cmd.Source }
+}
 $SrcFile = Join-Path $Here 'launcher\launcher.c'
 $OutDir  = Join-Path $Here 'out\launcher'
 $OutExe  = Join-Path $OutDir 'ScreenTime.exe'
@@ -23,7 +28,7 @@ if (-not (Test-Path -LiteralPath $SrcFile -PathType Leaf)) {
     exit 1
 }
 if (-not (Test-Path -LiteralPath $Gcc -PathType Leaf)) {
-    Write-Host "ERROR: gcc not found: $Gcc" -ForegroundColor Red
+    Write-Host "ERROR: gcc not found ($Gcc). Install MinGW-w64 (e.g. w64devkit) or put gcc on PATH." -ForegroundColor Red
     exit 1
 }
 if (-not (Test-Path -LiteralPath $OutDir)) {
