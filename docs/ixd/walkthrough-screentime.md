@@ -160,6 +160,81 @@
 
 ---
 
+## 第 2 轮：已改 + 验证据（同日）
+
+### P0（三条均已写进代码）
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| 1. 未保存改动保护 | 已实现：`SettingsDirty()` + 草稿（`g_draft`）+ 取消两步确认 | 仅代码审阅，未截图验证（需要鼠标点） |
+| 2. 键盘操作 | 已实现：Tab / Shift+Tab / Enter / Esc / Ctrl+S | 已端到端验证（见下） |
+| 3. hover / pressed 样式 | 已写入 `StButton` 的 `over` / `pressed` / `over_of_checked` / `pressed_of_checked` | **未视觉验证**（见「还没验的」） |
+
+键盘的验证命令（预览壳不装键盘钩子，`PostMessage` 送键就能驱动 AWTK）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File test\preview\keytest.ps1 -Page settings -Keys tab,tab,tab -Shot test\preview\kb_tab.png
+powershell -NoProfile -ExecutionPolicy Bypass -File test\preview\keytest.ps1 -Page settings -Keys ctrls
+powershell -NoProfile -ExecutionPolicy Bypass -File test\preview\keytest.ps1 -Page models  -Keys enter -Shot test\preview\kb_models_fetch.png
+powershell -NoProfile -ExecutionPolicy Bypass -File test\preview\keytest.ps1 -Page status -Focus status_parent -Keys enter -Shot test\preview\kb_enter.png
+```
+
+结果：Tab 后「+」按钮上出现 2px 蓝色焦点环（`kb_tab.png`）；焦点在按钮上时 Enter 会激活它
+（`kb_enter.png` 里家长验证页被打开）；模型页 Enter 触发拉取，按钮变「正在获取…」并置灰
+（`kb_models_fetch.png`）；Ctrl+S 在日志里打出「家长设置已保存：…」。
+
+### 走查当时没看出来的根因：AWTK `focusable` 默认是 FALSE
+
+代码里 `button_create` / `edit_create` 出来的控件全都不是可聚焦的（只有 XML 里写
+`focusable="true"` 才会真设上）。后果不只是 Tab 走不动：画刷选状态走的是
+`widget_is_focusable(w) && w->focused`，所以 `focused` 那套样式（焦点环）也不会生效。
+上一轮把键盘那栏打 0 分、焦点环“写了没生效”，根子都在这里。
+`MakeBtn` / `MakeEdit` / `MakeTextEdit` 里已统一 `widget_set_focusable(..., TRUE)`。
+
+另一个坑：AWTK 选样式态只看 `enable`（沿父链），不看 `sensitive`。“加载中禁用按钮”
+必须 `widget_set_enable(w, FALSE)`，否则按钮还是蓝色但点不动。
+
+### P1 已做
+
+- 可点区域：步进按钮 30→4，开关 chip 30→40（高），预设 / 模型 chip 高 36–40；`− [数值] +` 间距 4→8；
+  设置窗口 680×460 → 760×520（为了容下 40px 行高）。
+- 对比度令牌：`ink48 #7a7a7a → #6e6e73`；新增 `errorOnLight #d70015`，浅色面的错误消息（保存失败 /
+  拉列表失败 / 密码错）全部换过去，深色面继续用 `#ff3b30`。
+- 动作回执：「重载配置」点后自己变「已重载 HH:MM」持续 4 秒；拉列表期间按钮置灰 + 改文案；
+  模型页空列表有引导文案而不是白屏。
+- 焦点环与选中态分色：选中 chip 用 Action Blue `#0066cc`，键盘焦点用 Focus Blue `#0071e3`，
+  两者不再同色（否则分不清“选中了”还是“光标在上面”）。
+
+### 还没验的 / 还没改的
+
+1. **hover 与按压的视觉效果**：样式写了，但截不到图——预览窗口被老 ScreenTime 的锁屏盖住，
+   鼠标进不去；`widget_set_state(w, "over")` 和 `PostMessage WM_MOUSEMOVE` 都没能让 AWTK 真的进入 hover 态。
+   要验就先把还在跑的 ScreenTime 退出，再拿真鼠标悬停看。
+2. **未保存改动保护的两步确认**没截图（同样需要鼠标能点进去）。
+3. 长模型 id 的省略号截断、`共 N 个，只显前 20 个` 的提示（P1-7）。
+4. P2 全部未动（提醒页文案、设置项 hover 解释、模型列表更新时间、「立即休息」二次确认）。
+5. 鼠标点击后焦点环也会留在按钮上（AWTK 没有 `:focus-visible` 概念）——目测不刺眼，但没做键盘/鼠标来源区分。
+
+### 重新打分（第 2 轮）
+
+| 节 | 第 1 轮 | 第 2 轮 |
+| --- | --- | --- |
+| 1 基础交互 | 3.5 / 5 | 4.5 / 5 |
+| 2 页面状态 | 2.5 / 4 | 3.5 / 4 |
+| 3 导航与流程 | 3 / 4 | 3 / 4 |
+| 4 表单与输入 | 3 / 4 | 4 / 4 |
+| 5 数据加载 | 2 / 4 | 3 / 4 |
+| 6 内容显示 | 3 / 4 | 3 / 4 |
+| 7 视觉与品牌 | 4.5 / 5 | 4.5 / 5 |
+| 8 触摸与点击 | **0 / 3** | 2 / 3 |
+| 9 桌面端专项 | 6.5 / 10 | 8.5 / 10 |
+| **合计** | 28.0 / 43 = 65% | **36.0 / 43 = 84%** |
+
+（8 触摸与点击只给 2 分：尺寸过了 32px 下限，但 hover / 按压反馈没实物证据；
+ 9 桌面端没给满分同样卡在 hover。这两处是下一轮要补的验证，不是已知缺陷。）
+
+---
+
 ## 建议**不要**改的三条（同样的清单，不同的产品语境）
 
 1. **状态页不显示截图/识别状态**（第 2 节扣分项）。清单要求「错误可见」，但这个产品的用户就是被约束者：把识别成败显示出来等于送他一个调参反馈回路。保持只写日志。

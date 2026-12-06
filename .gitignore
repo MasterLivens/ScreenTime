@@ -39,6 +39,7 @@
 /test/*.png
 /test/preview/*.png
 /test/preview/logs/
+/test/preview/*.dat
 /test/**/b/
 
 # 截图标注素材（工作过程中产生的临时图片）

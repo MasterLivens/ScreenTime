@@ -24,6 +24,7 @@ typedef enum {
   ST_PAGE_ADVANCED, ST_PAGE_WARN, ST_PAGE_PRESETS, ST_PAGE_MODELS
 } StPageId;
 void UiGoto(StPageId page);
+void UiPreviewFocus(const char* which, const char* state);  /* 把焦点放到指定控件；state 不为空时再强行把控件置成那一态（over/pressed/focused），好截 hover / 焦点环 */
 #endif
 
 #endif

@@ -133,6 +133,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nS
 
   if (page != ST_PAGE_STATUS) UiGoto(page);
 
+  /* ST_FOCUS=settings_save 把键盘焦点放到某个控件上；ST_STATE=over/pressed/focused
+     再强行置态。锁屏把窗口盖住时鼠标进不去，只能这样验 hover 和焦点环。 */
+  {
+    const char* f = getenv("ST_FOCUS");
+    const char* s = getenv("ST_STATE");
+    if (f != NULL && f[0] != 0) UiPreviewFocus(f, s);
+  }
+
   UiRun();
   LogClose();
   return 0;

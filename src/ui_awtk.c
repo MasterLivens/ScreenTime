@@ -69,19 +69,19 @@
    680 宽时两列卡片里「送图最大宽度（像素）」这类长标签会顶到 [−] 按钮，
    所以整窗取 760：每张卡 348，标签 + 控件还有余量。 */
 #define ST_W           760
-#define ST_H           460
-#define ST_ROW_H       32
+#define ST_H           520          /* 从 460 放大：可点区域要过 32px 下限，行距就得给到 40 */
+#define ST_ROW_H       40
 #define ST_ROW_N       16          /* 2 列 x 8 行 */
 #define ST_COL_W       348
 #define ST_COL0        SP_LG        /* 24 */
 #define ST_COL1        (ST_COL0 + ST_COL_W + SP_XS)
-#define ST_LABEL_W     190
+#define ST_LABEL_W     176
 #define ST_NUM_W       46
-#define ST_STEP_W      30
+#define ST_STEP_W      34           /* 桌面可点区域下限 32，取 34 留余量 */
 #define ST_CARD_Y      86
-#define ST_CARD_H      284
-#define ST_BAR_Y       396          /* 底部操作条的分隔线 */
-#define ST_BTN_Y       406
+#define ST_CARD_H      344
+#define ST_BAR_Y       460          /* 底部操作条的分隔线 */
+#define ST_BTN_Y       470
 
 /* ---------------- AWTK 侧状态 ---------------- */
 static widget_t* g_win = NULL;
@@ -166,6 +166,7 @@ static int      g_wasHidden = 0;
 static int      g_fullscreen = 0;
 static RECT     g_savedRect;
 static int      g_topCnt = 0;
+static int      g_reloadFlashTicks = 0;   /* 「重载配置」的回执还能显示几个 tick */
 
 static WCHAR    g_reason[256] = L"";
 static WCHAR    g_hint[256]   = L"";
@@ -192,6 +193,10 @@ static void TrayUpdateTip(void);
 static void ClearMsgAll(void);
 static void EnterSettings(void);
 static void LeaveSettings(void);
+static int  SettingsDirty(void);
+static void SaveDraftIfDirty(void);
+static void SetCancelArmed(int on);
+static void TryCancelSettings(void);
 static int  SettingsCommit(int fromAdvanced);
 static ret_t OnRestClick(void* ctx, event_t* e);
 static ret_t OnReloadClick(void* ctx, event_t* e);
@@ -604,6 +609,8 @@ static void ShowFromTray(void) {
   TrayRemove();
   /* 在设置界面里被隐藏的话，恢复时要连窗口尺寸一起还原成状态窗口大小 */
   if (g_page == PAGE_SETTINGS || g_page == PAGE_ADVANCED) {
+    SaveDraftIfDirty();
+    SetCancelArmed(0);
     LeaveSettings();
   } else {
     if (g_page != PAGE_STATUS) SwitchPage(PAGE_STATUS);
@@ -639,6 +646,9 @@ static widget_t* MakeBtn(widget_t* parent, int x, int y, int w, int h, const WCH
   widget_t* btn = button_create(parent, x, y, w, h);
   SetTextW(btn, text);
   widget_set_style_int(btn, "font_size", font);
+  /* AWTK 里 focusable 默认是 FALSE（只有 XML 里写了 focusable="true" 才真），
+     不设的话 Tab 走不到、focused 样式态也不会生效（焦点环根本画不出来）。 */
+  widget_set_focusable(btn, TRUE);
   StButton(btn, kind, onDark);
   return btn;
 }
@@ -651,6 +661,7 @@ static widget_t* MakeTextEdit(widget_t* parent, int x, int y, int w, int h, int 
   edit_set_open_im_when_focused(ed, TRUE);
   edit_set_select_none_when_focused(ed, TRUE);
   widget_set_style_int(ed, "font_size", size);
+  widget_set_focusable(ed, TRUE);
   StEdit(ed, onDark);
   return ed;
 }
@@ -669,6 +680,7 @@ static widget_t* MakeEdit(widget_t* parent, int x, int y, int w, int h, int size
   edit_set_open_im_when_focused(ed, TRUE);
   edit_set_select_none_when_focused(ed, TRUE);
   widget_set_style_int(ed, "font_size", size);
+  widget_set_focusable(ed, TRUE);
   StEdit(ed, onDark);
   edit_set_input_type(ed, INPUT_PASSWORD);
   edit_set_password_visible(ed, FALSE);
@@ -762,7 +774,7 @@ static void BuildParentPage(void) {
   widget_on(p, EVT_POINTER_DOWN, OnPagePointerDown, g_pEdit);
 
   /* 错误只用文字色，不做底色（EXT 令牌，DESIGN.md 里错误态是 Known Gap） */
-  g_pErr = MakeLabel(p, MARGIN, 154, STATUS_W - 2 * MARGIN, 20, T_CAPTION, PAL.error);
+  g_pErr = MakeLabel(p, MARGIN, 154, STATUS_W - 2 * MARGIN, 20, T_CAPTION, PAL.errorOnLight);
 
   {
     int by  = STATUS_H - MARGIN - BTN_H;
@@ -820,8 +832,21 @@ static ret_t OnOpenDataDir(void* ctx, event_t* e);
 
 static int RowIndex(void* ctx) { return (int)(size_t)ctx; }
 
+/* 这三个消息行都是 T_FINE，字号写死而不是从样式里读（AWTK 没有现成的 getter） */
+static void SetMsgColor(widget_t* lab, const WCHAR* text, uint32_t color) {
+  if (lab == NULL) return;
+  SetTextW(lab, text ? text : L"");
+  StLabel(lab, T_FINE, color);
+}
+
 static void SetMsg(widget_t* lab, const WCHAR* text) {
-  if (lab != NULL) SetTextW(lab, text ? text : L"");
+  SetMsgColor(lab, text, PAL.ink80);
+}
+
+/* 错误单独一个颜色：走查里「失败要有明确回执」这条。浅色面用 errorOnLight（#d70015），
+   白底 #ff3b30 只有 3.55:1，不达 WCAG AA。 */
+static void SetMsgErr(widget_t* lab, const WCHAR* text) {
+  SetMsgColor(lab, text, PAL.errorOnLight);
 }
 
 /* 建一个「标签 + [−] 数值 [+]」或「标签 + 开关」行 */
@@ -952,13 +977,13 @@ static void BuildAdvancedPage(void) {
 static void ApplyLayoutSettings(int W, int H) {
   int i;
   int saveX = ST_W - ST_COL0 - BTN_W;
-  int ctlW  = ST_STEP_W * 2 + ST_NUM_W + 8;
+  int ctlW  = ST_STEP_W * 2 + ST_NUM_W + 16;   /* 两个步进 chip + 数值 + 两段 8px 间距 */
   (void)W;
   (void)H;
 
   widget_move_resize(g_sTitle, ST_COL0, 24, ST_W - 2 * ST_COL0, 28);
   widget_move_resize(g_sHint,  ST_COL0, 56, ST_W - 2 * ST_COL0, 18);
-  widget_move_resize(g_sMsg,   ST_COL0, 370, ST_W - 2 * ST_COL0, 18);
+  widget_move_resize(g_sMsg,   ST_COL0, 438, ST_W - 2 * ST_COL0, 18);
   widget_move_resize(g_sRule,  ST_COL0, ST_BAR_Y, ST_W - 2 * ST_COL0, 1);
   widget_move_resize(g_sCardL, ST_COL0, ST_CARD_Y, ST_COL_W, ST_CARD_H);
   widget_move_resize(g_sCardR, ST_COL1, ST_CARD_Y, ST_COL_W, ST_CARD_H);
@@ -971,14 +996,15 @@ static void ApplyLayoutSettings(int W, int H) {
     widget_move_resize(g_rowLabel[i], cx + SP_MD, y, ST_LABEL_W, 30);
     if (kRows[i].kind == ROW_NUM) {
       int mx = cx + ST_COL_W - SP_MD - ctlW;
-      widget_move_resize(g_rowMinus[i], mx, y + 1, ST_STEP_W, ST_STEP_W);
-      widget_move_resize(g_rowVal[i],   mx + ST_STEP_W + 4, y + 1, ST_NUM_W, 30);
-      widget_move_resize(g_rowPlus[i],  mx + ST_STEP_W + 4 + ST_NUM_W + 4, y + 1,
+      /* − [数值] + 之间留 8px：只有 4px 的话鼠标很容易点错隔壁 */
+      widget_move_resize(g_rowMinus[i], mx, y + 3, ST_STEP_W, ST_STEP_W);
+      widget_move_resize(g_rowVal[i],   mx + ST_STEP_W + SP_XS, y + 3, ST_NUM_W, 34);
+      widget_move_resize(g_rowPlus[i],  mx + ST_STEP_W + SP_XS + ST_NUM_W + SP_XS, y + 3,
                          ST_STEP_W, ST_STEP_W);
       RChip(g_rowMinus[i]);
       RChip(g_rowPlus[i]);
     } else {
-      widget_move_resize(g_rowBtn[i], cx + ST_COL_W - SP_MD - 72, y + 1, 72, 30);
+      widget_move_resize(g_rowBtn[i], cx + ST_COL_W - SP_MD - 76, y + 3, 76, 34);
       RPill(g_rowBtn[i]);
     }
   }
@@ -1002,27 +1028,27 @@ static void ApplyLayoutAdvanced(int W, int H) {
 
   widget_move_resize(g_aTitle, ST_COL0, 24, ST_W - 2 * ST_COL0, 28);
   widget_move_resize(g_aHint,  ST_COL0, 56, ST_W - 2 * ST_COL0, 18);
-  widget_move_resize(g_aMsg,   ST_COL0, 374, ST_W - 2 * ST_COL0, 18);
+  widget_move_resize(g_aMsg,   ST_COL0, 424, ST_W - 2 * ST_COL0, 18);
   widget_move_resize(g_aRule,  ST_COL0, ST_BAR_Y, ST_W - 2 * ST_COL0, 1);
-  widget_move_resize(g_aCard1, ST_COL0, ST_CARD_Y, ST_W - 2 * ST_COL0, 186);
-  widget_move_resize(g_aCard2, ST_COL0, 282, ST_W - 2 * ST_COL0, 88);
+  widget_move_resize(g_aCard1, ST_COL0, ST_CARD_Y, ST_W - 2 * ST_COL0, 214);
+  widget_move_resize(g_aCard2, ST_COL0, 312, ST_W - 2 * ST_COL0, 100);
 
-  /* 卡一：标签在上（16）+ 胶囊输入框在下（36），行距 58，底部留 10 */
-  widget_move_resize(g_aUrlLabel, ix, 94, iw, 16);
-  widget_move_resize(g_aUrlEdit,  ix, 110, fw, 36);
-  widget_move_resize(g_aBtnPresets, ix + iw - chipW, 110, chipW, 36);
-  widget_move_resize(g_aModelLabel, ix, 152, iw, 16);
-  widget_move_resize(g_aModelEdit,  ix, 168, fw, 36);
-  widget_move_resize(g_aBtnModels,  ix + iw - chipW, 168, chipW, 36);
-  widget_move_resize(g_aKeyLabel, ix, 210, iw, 16);
-  widget_move_resize(g_aKeyEdit,  ix, 226, iw, 36);
+  /* 卡一：标签在上（16）+ 胶囊输入框在下（40），底部留 14 */
+  widget_move_resize(g_aUrlLabel, ix, 96, iw, 16);
+  widget_move_resize(g_aUrlEdit,  ix, 114, fw, 40);
+  widget_move_resize(g_aBtnPresets, ix + iw - chipW, 114, chipW, 40);
+  widget_move_resize(g_aModelLabel, ix, 162, iw, 16);
+  widget_move_resize(g_aModelEdit,  ix, 180, fw, 40);
+  widget_move_resize(g_aBtnModels,  ix + iw - chipW, 180, chipW, 40);
+  widget_move_resize(g_aKeyLabel, ix, 228, iw, 16);
+  widget_move_resize(g_aKeyEdit,  ix, 246, iw, 40);
 
-  /* 卡二：两个密码框并排（标签 16 + 输入框 36，不再叠在一起） */
-  widget_move_resize(g_aPwNote,  ix, 290, iw, 14);
-  widget_move_resize(g_aPw1Label, ix, 308, colW, 16);
-  widget_move_resize(g_aPw1Edit,  ix, 324, colW, 36);
-  widget_move_resize(g_aPw2Label, ix + colW + SP_XS, 308, colW, 16);
-  widget_move_resize(g_aPw2Edit,  ix + colW + SP_XS, 324, colW, 36);
+  /* 卡二：两个密码框并排（标签 16 + 输入框 40，不叠在一起） */
+  widget_move_resize(g_aPwNote,  ix, 324, iw, 14);
+  widget_move_resize(g_aPw1Label, ix, 344, colW, 16);
+  widget_move_resize(g_aPw1Edit,  ix, 360, colW, 40);
+  widget_move_resize(g_aPw2Label, ix + colW + SP_XS, 344, colW, 16);
+  widget_move_resize(g_aPw2Edit,  ix + colW + SP_XS, 360, colW, 40);
 
   widget_move_resize(g_aBtnData, ST_COL0, ST_BTN_Y, 110, BTN_H);
   widget_move_resize(g_aDataLabel, ST_COL0 + 122, ST_BTN_Y + 11, 280, 18);
@@ -1086,14 +1112,21 @@ static void ModelsStartFetch(void) {
   g_modelCount = 0;
   g_modelsWhy[0] = 0;
   InterlockedExchange(&g_modelsState, 1);
-  SetTextW(g_mMsg, L"正在从接口获取模型列表…");
+  SetMsg(g_mMsg, L"正在从接口获取模型列表…");
+  /* 拉列表要等网络，可能好几秒：期间按钮置灰并写出在干什么，免得用户反复点 */
+  if (g_mFetch) {
+    /* 置灰要同时改 enable：AWTK 的 disable 样式态只看 enable（不看 sensitive），
+       只设 sensitive 的话按钮还是蓝的，用户看不出它现在点不了。 */
+    widget_set_sensitive(g_mFetch, FALSE);
+    widget_set_enable(g_mFetch, FALSE);
+    SetTextW(g_mFetch, L"正在获取…");
+  }
   ModelsApplyList();
   CreateThread(NULL, 0, ModelsThread, NULL, 0, NULL);
 }
 
 /* 每 250ms 由 OnTimer 调：拉取完成后刷新列表 */
 static void ModelsTick(void) {
-  if (g_page != PAGE_MODELS) return;
   if (InterlockedCompareExchange(&g_modelsState, 2, 2) != 2) return;
   if (g_mMsg == NULL) return;
   InterlockedExchange(&g_modelsState, 0);      /* 只应用一次 */
@@ -1101,11 +1134,17 @@ static void ModelsTick(void) {
   if (g_modelCount > 0) {
     WCHAR b[128];
     StringCchPrintfW(b, 128, L"共 %d 个模型，点一个填回上一页", g_modelCount);
-    SetTextW(g_mMsg, b);
+    SetMsg(g_mMsg, b);
   } else {
     WCHAR b[320];
     StringCchPrintfW(b, 320, L"获取失败：%s", g_modelsWhy[0] ? g_modelsWhy : L"未知原因");
-    SetTextW(g_mMsg, b);
+    SetMsgErr(g_mMsg, b);
+  }
+  /* 不论现在还在不在这个页，按钮都要恢复可点 */
+  if (g_mFetch) {
+    widget_set_sensitive(g_mFetch, TRUE);
+    widget_set_enable(g_mFetch, TRUE);
+    SetTextW(g_mFetch, L"获取列表");
   }
 }
 
@@ -1191,16 +1230,16 @@ static void ApplyLayoutPresets(int W, int H) {
   int gap = SP_XS;
   int rows = (n + cols - 1) / cols;
   int bw = (ST_W - 2 * ST_COL0 - (cols - 1) * gap) / cols;
-  int area = 288;                       /* 88 .. 376 */
+  int area = ST_BAR_Y - 20 - 88;         /* 88 .. 440 */
   int by = 88;
-  int bh = 34;
+  int bh = 36;
   (void)W;
   (void)H;
 
   if (rows > 0) {
     bh = (area - (rows - 1) * gap) / rows;
-    if (bh > 34) bh = 34;
-    if (bh < 26) bh = 26;
+    if (bh > 40) bh = 40;
+    if (bh < 34) bh = 34;
   }
 
   if (g_pTitle) widget_move_resize(g_pTitle, ST_COL0, 24, ST_W - 2 * ST_COL0, 28);
@@ -1250,16 +1289,16 @@ static void ApplyLayoutModels(int W, int H) {
   int i, cols = 2, gap = SP_XS, by = 96;
   int bw = (ST_W - 2 * ST_COL0 - gap) / cols;
   int rows = LIST_BTN_MAX / cols;
-  int area = 280;                       /* 96 .. 376 */
-  int bh = 30;
+  int area = ST_BAR_Y - 20 - by;           /* 96 .. 440 */
+  int bh = 36;
   int saveX = ST_W - ST_COL0 - BTN_W;
   (void)W;
   (void)H;
 
   if (rows > 0) {
     bh = (area - (rows - 1) * gap) / rows;
-    if (bh > 30) bh = 30;
-    if (bh < 24) bh = 24;
+    if (bh > 40) bh = 40;
+    if (bh < 34) bh = 34;
   }
 
   if (g_mTitle) widget_move_resize(g_mTitle, ST_COL0, 24, ST_W - 2 * ST_COL0, 28);
@@ -1328,6 +1367,54 @@ static void EditTextW(widget_t* ed, WCHAR* out, int cap) {
   out[cap - 1] = 0;
 }
 
+/* ---------------- 未保存改动的保护（交互走查 P0） ----------------
+   表单里改了十几个数值，一个「取消」或者一次锁屏就静默没了 —— 这是
+   唯一会让用户真正丢数据的地方。两条堆定：
+   1. 主动取消：有改动时第一次点只是问一句（AWTK 里没有对话框，就地确认更省事）；
+   2. 被动打断（锁屏 / 隐藏到托盘）：先把工作副本存成草稿，下次进设置页提示已恢复。
+      草稿不包括新密码：不把明文长时间留在内存里，恢复时让用户重输一次。 */
+static Config g_draft;
+static int    g_hasDraft    = 0;
+static int    g_cancelArmed = 0;
+
+static int SettingsDirty(void) {
+  WCHAR pw[128];
+  pw[0] = 0;
+  if (g_aPw1Edit != NULL) EditTextW(g_aPw1Edit, pw, 128);
+  if (pw[0] != 0) return 1;                    /* 写了新密码就算有改动 */
+  return memcmp(&g_edit, &g_cfg, sizeof(Config)) != 0 ? 1 : 0;
+}
+
+static void SaveDraftIfDirty(void) {
+  if (g_page != PAGE_SETTINGS && g_page != PAGE_ADVANCED) return;
+  if (!SettingsDirty()) return;
+  g_draft = g_edit;
+  g_draft.password[0] = 0;                     /* 明文不进草稿 */
+  g_hasDraft = 1;
+  LogEventW(L"设置界面被中断：未保存的改动已存为草稿，下次进设置页恢复");
+}
+
+static void SetCancelArmed(int on) {
+  g_cancelArmed = on;
+  if (g_sBtnCancel != NULL) SetTextW(g_sBtnCancel, on ? L"确认放弃" : L"取消");
+}
+
+static void TryCancelSettings(void) {
+  if (!SettingsDirty()) {
+    SetCancelArmed(0);
+    LeaveSettings();
+    return;
+  }
+  if (!g_cancelArmed) {
+    SetCancelArmed(1);
+    SetMsgErr(g_sMsg, L"改动还没保存：再点一次「确认放弃」才丢弃，或点「保存」");
+    return;
+  }
+  SetCancelArmed(0);
+  LogEventW(L"家长放弃了未保存的设置改动");
+  LeaveSettings();
+}
+
 static ret_t OnNumMinus(void* ctx, event_t* e) {
   int i = RowIndex(ctx);
   int v;
@@ -1335,6 +1422,7 @@ static ret_t OnNumMinus(void* ctx, event_t* e) {
   v = *kRows[i].field - kRows[i].step;
   if (v < kRows[i].min) v = kRows[i].min;
   *kRows[i].field = v;
+  SetCancelArmed(0);
   SetMsg(g_sMsg, L"");
   RefreshSettings();
   return RET_OK;
@@ -1347,6 +1435,7 @@ static ret_t OnNumPlus(void* ctx, event_t* e) {
   v = *kRows[i].field + kRows[i].step;
   if (v > kRows[i].max) v = kRows[i].max;
   *kRows[i].field = v;
+  SetCancelArmed(0);
   SetMsg(g_sMsg, L"");
   RefreshSettings();
   return RET_OK;
@@ -1356,6 +1445,7 @@ static ret_t OnBoolToggle(void* ctx, event_t* e) {
   int i = RowIndex(ctx);
   (void)e;
   *kRows[i].field = *kRows[i].field ? 0 : 1;
+  SetCancelArmed(0);
   SetMsg(g_sMsg, L"");
   RefreshSettings();
   return RET_OK;
@@ -1381,12 +1471,12 @@ static int SettingsCommit(int fromAdvanced) {
   EditTextW(g_aPw2Edit, pw2, 128);
   if (pw1[0]) {
     if (wcscmp(pw1, pw2) != 0) {
-      SetMsg(g_aMsg, L"两次输入的新密码不一致，没有保存");
+      SetMsgErr(g_aMsg, L"两次输入的新密码不一致，没有保存");
       if (fromAdvanced) SwitchPage(PAGE_ADVANCED);
       return 0;
     }
     if (wcslen(pw1) < 4) {
-      SetMsg(g_aMsg, L"新密码太短（至少 4 位），没有保存");
+      SetMsgErr(g_aMsg, L"新密码太短（至少 4 位），没有保存");
       if (fromAdvanced) SwitchPage(PAGE_ADVANCED);
       return 0;
     }
@@ -1442,7 +1532,7 @@ static ret_t OnAdvancedSave(void* ctx, event_t* e) {
 
 static ret_t OnSettingsCancel(void* ctx, event_t* e) {
   (void)ctx; (void)e;
-  LeaveSettings();
+  TryCancelSettings();
   return RET_OK;
 }
 
@@ -1512,13 +1602,24 @@ static void ClearMsgAll(void) {
 }
 
 static void EnterSettings(void) {
+  int hadDraft = g_hasDraft;
   g_edit = g_cfg;                 /* 工作副本：取消就丢弃 */
   g_edit.password[0] = 0;
+  SetCancelArmed(0);
   ResizeWindowTo(ST_W, ST_H);
   ClearMsgAll();
   RefreshSettings();
   RefreshAdvanced();
   SwitchPage(PAGE_SETTINGS);
+  if (hadDraft) {
+    /* 上次被锁屏/隐藏打断时堆的草稿捡回来（新密码不在里面，要重输） */
+    g_edit = g_draft;
+    g_edit.password[0] = 0;
+    g_hasDraft = 0;
+    RefreshSettings();
+    RefreshAdvanced();
+    SetMsg(g_sMsg, L"已恢复上次被中断的改动（新密码需重新输入），点「保存」生效");
+  }
 }
 
 static void LeaveSettings(void) {
@@ -1897,6 +1998,16 @@ static void DoReload(void) {
   ConfigFinalizePassword(&g_cfg, g_configPath);
   HooksSetBlockHotkeys(g_cfg.block_hotkeys ? 1 : 0);
   LogEventW(L"已重新加载配置文件");
+  /* 重载后界面数字会变，但用户不知道自己改的文件到底生效了没有：
+     让按钮自己报一声（日志里也有，但正常用的人不看日志）。 */
+  g_reloadFlashTicks = 16;                /* 250ms 一跳，共 4 秒 */
+  if (g_btnReload != NULL) {
+    WCHAR b[48];
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    StringCchPrintfW(b, 48, L"已重载 %02d:%02d", st.wHour, st.wMinute);
+    SetTextW(g_btnReload, b);
+  }
   if (g_page == PAGE_STATUS) RefreshStatus();
 }
 
@@ -2050,11 +2161,115 @@ static ret_t OnEditKey(void* ctx, event_t* e) {
   return RET_OK;
 }
 
-/* 窗口级兜底：锁屏时吞掉 ESC，避免任何退出路径 */
+/* 键盘操作（交互走查 P0：桌面端必须能用键盘走完整条路）：
+   Tab / Shift+Tab 在页内移焦点；Enter = 当前页主动作；Esc = 取消/返回；
+   Ctrl+S = 保存。AWTK 不会自己做 Tab 导航（widget_focus_next/prev 在库里有，
+   但必须应用自己接），所以这里手写。锁屏依旧没有任何键盘退出路径。 */
+#ifdef ST_UI_PREVIEW
+/* 键盘操作不好自动验证，就在日志里说清焦点现在在哪个控件上 */
+static void PreviewLogFocus(const char* how) {
+  widget_t* page = (g_page >= 0 && g_page < PAGE_NR) ? g_pages[g_page] : NULL;
+  widget_t* f = widget_get_focused_widget(page != NULL ? page : g_win);
+  WCHAR b[160];
+  if (f == NULL) {
+    StringCchPrintfW(b, 160, L"预览焦点[%hs]：没焦点", how);
+  } else {
+    StringCchPrintfW(b, 160, L"预览焦点[%hs]：%hs %d,%d %dx%d focused=%d",
+                     how, (f->vt != NULL ? f->vt->type : "?"), f->x, f->y, f->w, f->h,
+                     (int)f->focused);
+  }
+  LogEventW(b);
+}
+#endif
+
+/* AWTK 自带的 widget_focus_next 拿的是“窗口里一切可聚焦控件”，跨页一起算，
+   并且从 window_manager 上拿不到当前焦点（key_target 在 g_win 上），实际用就是
+   Tab 永远停在第一个控件。所以自己把当前页的可聚焦控件按创立顺序收下来转。 */
+typedef struct {
+  widget_t* w[128];
+  int n;
+} FocusList;
+
+static ret_t VisitFocusable(void* ctx, const void* data) {
+  widget_t* w = WIDGET(data);
+  FocusList* fl = (FocusList*)ctx;
+  if (w == NULL || fl->n >= 128) return RET_OK;
+  if (!w->sensitive || !w->visible || !w->enable) return RET_OK;
+  if (widget_is_focusable(w)) fl->w[fl->n++] = w;
+  return RET_OK;
+}
+
+static void MoveFocus(int backward) {
+  widget_t* page = (g_page >= 0 && g_page < PAGE_NR) ? g_pages[g_page] : NULL;
+  FocusList fl;
+  widget_t* cur;
+  int i, n;
+  if (page == NULL) return;
+
+  memset(&fl, 0, sizeof(fl));
+  widget_foreach(page, VisitFocusable, &fl);
+  n = fl.n;
+  if (n == 0) return;
+
+  cur = widget_get_focused_widget(page);
+  i = n;
+  for (i = 0; i < n; i++) {
+    if (fl.w[i] == cur) break;
+  }
+  if (i >= n) i = -1;                       /* 没焦点：下一次 Tab 从第一个开始 */
+  i = backward ? ((i <= 0) ? (n - 1) : (i - 1)) : ((i + 1 >= n) ? 0 : (i + 1));
+
+  if (cur != NULL) widget_set_focused(cur, FALSE);
+  widget_set_focused(fl.w[i], TRUE);
+#ifdef ST_UI_PREVIEW
+  PreviewLogFocus(backward ? "shift-tab" : "tab");
+#endif
+}
+
 static ret_t OnWinKey(void* ctx, event_t* e) {
   key_event_t* k = key_event_cast(e);
   (void)ctx;
-  if (k != NULL && g_locked && k->key == TK_KEY_ESCAPE) return RET_STOP;
+  if (k == NULL) return RET_OK;
+
+  if (g_locked) {
+    /* 锁屏时吞掉 ESC 与 Tab，唯一可操作的就是密码框 */
+    if (k->key == TK_KEY_ESCAPE || k->key == TK_KEY_TAB) return RET_STOP;
+    return RET_OK;
+  }
+
+  if (k->key == TK_KEY_TAB) {
+    MoveFocus(k->shift ? 1 : 0);
+    return RET_STOP;
+  }
+
+  if (k->ctrl && (k->key == TK_KEY_S || k->key == 's')) {
+    if (g_page == PAGE_SETTINGS) { if (SettingsCommit(0)) LeaveSettings(); return RET_STOP; }
+    if (g_page == PAGE_ADVANCED) { if (SettingsCommit(1)) LeaveSettings(); return RET_STOP; }
+    return RET_OK;
+  }
+
+  if (k->key == TK_KEY_RETURN || k->key == TK_KEY_KP_ENTER) {
+    switch (g_page) {
+      case PAGE_SETTINGS: if (SettingsCommit(0)) LeaveSettings(); return RET_STOP;
+      case PAGE_ADVANCED: if (SettingsCommit(1)) LeaveSettings(); return RET_STOP;
+      case PAGE_MODELS:   ModelsStartFetch();     return RET_STOP;
+      case PAGE_PRESETS:  SwitchPage(PAGE_ADVANCED); return RET_STOP;
+      case PAGE_WARN:     OnWarnClose(NULL, NULL); return RET_STOP;
+      default: break;                    /* 状态页 / 家长页 / 锁屏页：Enter 由密码框处理 */
+    }
+    return RET_OK;
+  }
+
+  if (k->key == TK_KEY_ESCAPE) {
+    switch (g_page) {
+      case PAGE_SETTINGS: TryCancelSettings();  return RET_STOP;
+      case PAGE_ADVANCED: OnAdvancedBack(NULL, NULL); return RET_STOP;
+      case PAGE_PRESETS:  OnPresetsBack(NULL, NULL);  return RET_STOP;
+      case PAGE_MODELS:   OnModelsBack(NULL, NULL);   return RET_STOP;
+      case PAGE_WARN:     OnWarnClose(NULL, NULL);    return RET_STOP;
+      default: break;
+    }
+  }
   return RET_OK;
 }
 
@@ -2093,6 +2308,9 @@ static ret_t OnTimer(const timer_info_t* info) {
   } else {
     if ((tick & 3) == 1) SessionTick();
     if (((tick + 2) & 3) == 1) RefreshStatus();
+    if (g_reloadFlashTicks > 0 && --g_reloadFlashTicks == 0 && g_btnReload != NULL) {
+      SetTextW(g_btnReload, L"重载配置");
+    }
     WarnTick();
     ModelsTick();                       /* 距离休息不足 warn_minutes 时弹倒计时小窗 */
     /* 分辨率/DPI 变了（或用户把窗口拖出屏幕）时把状态窗口重新贴回右下角 */
@@ -2148,8 +2366,10 @@ void LockBegin(LONGLONG breakMs, const WCHAR* reason) {
   /* 如果用户正在设置界面（窗口被放大过），先按状态窗口尺寸收回来再锁屏，
      这样 ExitFullscreen 恢复的才是状态窗口大小，而不是那张大表单的尺寸 */
   if (g_page == PAGE_SETTINGS || g_page == PAGE_ADVANCED) {
+    SaveDraftIfDirty();
+    SetCancelArmed(0);
     ResizeWindowTo(STATUS_W, STATUS_H);
-    LogEventW(L"锁屏时自动退出家长设置界面（未保存的改动丢弃）");
+    LogEventW(L"锁屏时自动退出家长设置界面（未保存的改动存为草稿）");
   }
 
   SwitchPage(PAGE_LOCK);
@@ -2384,6 +2604,35 @@ void UiGoto(StPageId page) {
       break;
   }
   if (g_win) widget_invalidate_force(g_win, NULL);
+}
+
+/* 预览壳专用：把键盘焦点强行放在某个控件上，截图才能看到焦点环。
+   锁屏遮住窗口时鼠标点不进去，只能这样验 4.4（焦点指示是否清楚）。 */void UiPreviewFocus(const char* which, const char* state) {
+  widget_t* w = NULL;
+  if (which == NULL || which[0] == 0) return;
+  if (!strcmp(which, "settings_val"))         w = g_rowVal[0];
+  else if (!strcmp(which, "settings_minus"))  w = g_rowMinus[0];
+  else if (!strcmp(which, "settings_switch")) w = g_rowBtn[0];
+  else if (!strcmp(which, "settings_save"))   w = g_sBtnSave;
+  else if (!strcmp(which, "settings_default")) w = g_sBtnDefault;
+  else if (!strcmp(which, "adv_url"))         w = g_aUrlEdit;
+  else if (!strcmp(which, "adv_key"))         w = g_aKeyEdit;
+  else if (!strcmp(which, "adv_pw1"))         w = g_aPw1Edit;
+  else if (!strcmp(which, "adv_presets"))     w = g_aBtnPresets;
+  else if (!strcmp(which, "adv_models"))      w = g_aBtnModels;
+  else if (!strcmp(which, "models_fetch"))    w = g_mFetch;
+  else if (!strcmp(which, "presets_first"))   w = g_pBtn[0];
+  else if (!strcmp(which, "parent_edit"))     w = g_pEdit;
+  else if (!strcmp(which, "status_rest"))     w = g_btnRest;
+  else if (!strcmp(which, "status_reload"))   w = g_btnReload;
+  else if (!strcmp(which, "status_parent"))   w = g_btnParent;
+  if (w == NULL) { LogEventW(L"预览焦点：没找到这个名字的控件"); return; }
+  /* 不走 FocusEdit：那个会叫输入法，按钮不需要 */
+  widget_set_focused(w, TRUE);
+  /* ST_STATE=over/pressed/focused：鼠标进不来的时候（锁屏盖着窗口）只能强行
+     把控件置成某一态，用截图确认 hover / 按压 / 焦点环真的画出来了 */
+  if (state != NULL && state[0] != 0) widget_set_state(w, state);
+  PreviewLogFocus(which);
 }
 #endif
 

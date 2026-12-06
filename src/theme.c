@@ -20,7 +20,7 @@ const StPal PAL = {
   0xffffff, /* onDark           {colors.body-on-dark} */
   0xcccccc, /* bodyMuted        {colors.body-muted} */
   0x333333, /* ink80            {colors.ink-muted-80} */
-  0x7a7a7a, /* ink48            {colors.ink-muted-48} */
+  0x6e6e73, /* ink48            {colors.ink-muted-48}（调深过，过 AA） */
   0x0066cc, /* primary          {colors.primary} Action Blue */
   0x0071e3, /* primaryFocus     {colors.primary-focus} */
   0x2997ff, /* primaryOnDark    {colors.primary-on-dark} */
@@ -29,14 +29,21 @@ const StPal PAL = {
   0xf0f0f0, /* dividerSoft      {colors.divider-soft} */
   0x4a4a4c, /* hairlineDark     EXT：深色面上 1px 分隔线 */
   0x3a3a3c, /* tileBtn          EXT：深色面上的次级按钮底 */
-  0xff3b30, /* error            EXT：Known Gap，错误态未被记录 */
+  0xff3b30, /* error            EXT 深色面上的错误文字 */
+  0xd70015, /* errorOnLight     EXT 浅色面上的错误文字（#ff3b30 在白底不过 AA） */
+  0x0058b0, /* primaryHover     EXT 蓝胶囊 hover */
+  0x004a94, /* primaryPressed   EXT 蓝胶囊按压 */
+  0xf0f0f0, /* pearlHover       EXT 浅色胶囊 / chip hover */
+  0xe8e8ea, /* pearlPressed     EXT 浅色胶囊 / chip 按压 */
+  0x48484a, /* hoverOnDark      EXT 深色面上按钮 hover */
 };
 
 /* 主题里带状态：normal/over/pressed/focused/disable，外加编辑框的
    empty/changed/error。设一个状态时其余状态仍会落到主题默认值（浅灰），
    所以每个控件都要把自己所有状态覆盖掉。 */
-static const char* const kBtnStates[] = {"normal", "over",    "pressed", "focused",
-                                         "disable", "checked", "unchecked",
+static const char* const kBtnStates[] = {"normal",     "over",    "pressed", "focused",
+                                         "disable",    "checked", "unchecked",
+                                         "normal_of_checked", "focused_of_checked",
                                          "over_of_checked", "pressed_of_checked",
                                          "disable_of_checked", "disable_of_unchecked"};
 static const char* const kEditStates[] = {"normal",  "over",    "focused", "disable",
@@ -129,6 +136,7 @@ static int nrBtnStates(void) {
 
 void StButton(widget_t* b, StBtnKind kind, int onDark) {
   uint32_t bgN, bgP, fg, bd;
+  uint32_t bgH, bgPr, fgH, fgPr;
   int bw = 1;
   int round = -1; /* -1：按高度取胶囊半径 */
 
@@ -161,10 +169,12 @@ void StButton(widget_t* b, StBtnKind kind, int onDark) {
       bw = 0;
       break;
     case BTN_CHIP: /* {component.configurator-option-chip} */
-    case BTN_CHIP_ON: /* ...-selected：描边升级成 2px Focus Blue */
+    case BTN_CHIP_ON: /* ...-selected：描边升级成 2px。
+                         用 primary 而不是 primaryFocus：蓝色细边是「键盘焦点」专用，
+                         两种意思共用一个颜色就分不清是选中了还是光标在上面。 */
       bgN = bgP = onDark ? PAL.tile2 : PAL.canvas;
       fg = onDark ? PAL.onDark : PAL.ink;
-      bd = (kind == BTN_CHIP_ON) ? PAL.primaryFocus : (onDark ? PAL.hairlineDark : PAL.hairline);
+      bd = (kind == BTN_CHIP_ON) ? PAL.primary : (onDark ? PAL.hairlineDark : PAL.hairline);
       bw = (kind == BTN_CHIP_ON) ? 2 : 1;
       break;
     case BTN_STEP_CHIP: /* {component.button-icon-circular} 的方形界面版 */
@@ -186,6 +196,53 @@ void StButton(widget_t* b, StBtnKind kind, int onDark) {
   fillI(b, kBtnStates, nrBtnStates(), "border_width", bw);
   fillI(b, kBtnStates, nrBtnStates(), "x_offset", 0);
   fillI(b, kBtnStates, nrBtnStates(), "y_offset", 0);
+
+  /* hover / 按压反馈：AWTK 没有 scale、也没有过渡动画，只能换一档实心色 +
+     1px 位移。不写这两态的话鼠标悬停/点下去什么变化都没有（走查里这条直接不及格）。 */
+  bgH = bgN; bgPr = bgP; fgH = fg; fgPr = fg;
+  switch (kind) {
+    case BTN_PRIMARY_PILL:
+      bgH = PAL.primaryHover;   bgPr = PAL.primaryPressed;
+      break;
+    case BTN_GHOST_PILL: /* 白底 + 蓝描边：hover 只换底，不能变实心蓝 */
+      bgH = onDark ? PAL.tile3 : PAL.parchment;
+      bgPr = onDark ? PAL.tile2 : PAL.dividerSoft;
+      break;
+    case BTN_PEARL_CAPSULE:
+      bgH = onDark ? PAL.hoverOnDark : PAL.pearlHover;
+      bgPr = onDark ? PAL.tile2 : PAL.pearlPressed;
+      break;
+    case BTN_CHIP:
+    case BTN_CHIP_ON:
+    case BTN_STEP_CHIP:
+      bgH = onDark ? PAL.tileBtn : PAL.pearlHover;
+      bgPr = onDark ? PAL.tile3 : PAL.pearlPressed;
+      break;
+    default: /* BTN_TEXT_LINK：只换文字色，底始终透明 */
+      fgH = onDark ? PAL.onDark : PAL.primaryFocus;
+      fgPr = onDark ? PAL.primaryOnDark : PAL.primaryPressed;
+      break;
+  }
+
+  setC(b, "over", "bg_color", (kind == BTN_TEXT_LINK) ? StColA(bgH, 0) : StCol(bgH));
+  setC(b, "pressed", "bg_color", (kind == BTN_TEXT_LINK) ? StColA(bgPr, 0) : StCol(bgPr));
+  if (kind != BTN_TEXT_LINK) {
+    setC(b, "over", "border_color", StCol(bgH));
+    setC(b, "pressed", "border_color", StCol(bgPr));
+  }
+  setC(b, "over", "text_color", StCol(fgH));
+  setC(b, "pressed", "text_color", StCol(fgPr));
+  /* 开关（checked）的 hover/按压走另一个状态名，不写就会退回 normal 色 */
+  setC(b, "over_of_checked", "bg_color", StCol(bgH));
+  setC(b, "over_of_checked", "text_color", StCol(fgH));
+  setC(b, "pressed_of_checked", "bg_color", StCol(bgPr));
+  setC(b, "pressed_of_checked", "text_color", StCol(fgPr));
+
+  /* 焦点环：键盘 Tab 过来的时候要看得见（与输入框同一个 Focus Blue） */
+  setC(b, "focused", "border_color", StCol(PAL.primaryFocus));
+  setI(b, "focused", "border_width", (bw == 0) ? 0 : 2);
+  setC(b, "focused_of_checked", "border_color", StCol(PAL.primaryFocus));
+
   setI(b, "pressed", "x_offset", 1);
   setI(b, "pressed", "y_offset", 1);
 
@@ -219,8 +276,8 @@ void StEdit(widget_t* e, int onDark) {
   /* 占位/空态用 ink-muted-48（DESIGN.md：{colors.ink-muted-48} 是次要文字） */
   setC(e, "empty", "text_color", StCol(onDark ? PAL.bodyMuted : PAL.ink48));
   setC(e, "empty_focus", "text_color", StCol(onDark ? PAL.bodyMuted : PAL.ink48));
-  /* 错误态（EXT）：文字变系统红，底不变 */
-  setC(e, "error", "text_color", StCol(PAL.error));
+  /* 错误态（EXT）：文字变红，底不变。浅色面用 #d70015（#ff3b30 在白底不过 AA） */
+  setC(e, "error", "text_color", StCol(onDark ? PAL.error : PAL.errorOnLight));
   /* 焦点环：{component.button-primary-focus} 的 2px Focus Blue */
   setC(e, "focused", "border_color", StCol(PAL.primaryFocus));
   setC(e, "focused", "empty", StCol(onDark ? PAL.bodyMuted : PAL.ink48));

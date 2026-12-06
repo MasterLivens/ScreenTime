@@ -30,7 +30,9 @@ typedef struct {
   uint32_t onDark;        /* {colors.body-on-dark}        #ffffff */
   uint32_t bodyMuted;     /* {colors.body-muted}          #cccccc */
   uint32_t ink80;         /* {colors.ink-muted-80}        #333333 */
-  uint32_t ink48;         /* {colors.ink-muted-48}        #7a7a7a */
+  uint32_t ink48;         /* {colors.ink-muted-48}        #6e6e73（从 #7a7a7a 调深：
+                             12px 小字在白底只到 4.29:1，不达 AA；#6e6e73 = 5.07:1，
+                             也正是 Apple 自己用的次要文字灰） */
   /* 唯一的强调色：所有"可点"的东西都是它，没有第二种 */
   uint32_t primary;       /* {colors.primary}             #0066cc Action Blue */
   uint32_t primaryFocus;  /* {colors.primary-focus}       #0071e3 */
@@ -46,7 +48,16 @@ typedef struct {
   uint32_t tileBtn;       /* EXT  #3a3a3c */
   /* EXT：Known Gaps 里明确说"表单校验/错误态没有被记录"。锁屏/家长密码必须有
      错误反馈，借用 Apple 平台系统红，只用于文字，绝不做填充色。 */
-  uint32_t error;         /* EXT  #ff3b30 */
+  uint32_t error;         /* EXT  #ff3b30（只用在深色面上：黑底 5.92:1） */
+  /* EXT：#ff3b30 在白底只有 3.55:1，不达 AA，所以浅色面上的错误文字单独一个令牌。 */
+  uint32_t errorOnLight;  /* EXT  #d70015（白底 5.38:1 / parchment 4.94:1） */
+  /* EXT：hover / 按压反馈。AWTK 没有 scale、也没有过渡动画，只能换一档实心色：
+     强调色往下压一档、浅色面往上压一档，变化都控制在 10% 左右。 */
+  uint32_t primaryHover;   /* EXT  #0058b0 */
+  uint32_t primaryPressed; /* EXT  #004a94 */
+  uint32_t pearlHover;     /* EXT  #f0f0f0 */
+  uint32_t pearlPressed;   /* EXT  #e8e8ea */
+  uint32_t hoverOnDark;    /* EXT  #48484a（深色面上的 hover） */
 } StPal;
 
 extern const StPal PAL;

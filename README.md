@@ -400,7 +400,7 @@ logs\activity.jsonl                        # 机读：JSON 行，便于统计
 ## 6. 界面（AWTK）
 
 界面由 AWTK 绘制：平时是一个 470×240 逻辑像素的窗口，里面六个整窗重叠的页面
-（状态 / 家长验证 / 设置表单 / 识别与密码 / 锁屏 / 休息提醒）按需切换；进入设置表单时窗口临时放大到 760×460。
+（状态 / 家长验证 / 设置表单 / 识别与密码 / 锁屏 / 休息提醒）按需切换；进入设置表单时窗口临时放大到 760×520。
 非当前页会被同时设成 `visible=0` 和 `sensitive=0`——AWTK 的命中测试**不看 `visible`**，只把当前页设成
 `sensitive=0` 才能避免隐藏页面把鼠标事件吞掉。
 **休息提醒不会另开窗口**：它只是把右下角那个窗口的内容换成提醒页（倒计时 + 「知道了」），
@@ -428,7 +428,13 @@ logs\activity.jsonl                        # 机读：JSON 行，便于统计
   X 永远不会退出程序，托盘菜单里也**没有退出项**——结束程序仍然只能通过任务管理器。
 * **家长设置页**：在同一个窗口里切换页面（不是新开对话框），有「家长密码」输入框 + 「确定 / 取消」。
   密码框是掩码的（`INPUT_PASSWORD`），回车等于点「确定」，ESC 等于「取消」；验证通过后进入**设置表单**
-  （窗口临时放大到 760×460 逻辑像素，两列 16 项 + 「识别与密码」子页，详见 §4.2）。
+  （窗口临时放大到 760×520 逻辑像素，两列 16 项 + 「识别与密码」子页，详见 §4.2）。
+* **键盘操作**（交互走查 P0 补的）：`Tab` / `Shift+Tab` 在当前页内走焦点（焦点环是 2px Focus Blue，
+  与选中态的 2px Action Blue 分得很开）；`Enter` 在焦点控件上就是激活它，没有焦点控件时执行当前页主动作
+  （设置页 / 识别与密码 = 保存，模型页 = 获取列表，提醒页 = 知道了）；`Esc` = 取消 / 返回；
+  `Ctrl+S` = 保存设置。锁屏仍然没有任何键盘退出路径：`ESC` 和 `Tab` 在锁屏下被吞掉。
+* **改设置不点「保存」不会静默丢**：第一次点「取消」只会把按钮变成「放弃改动？」再确认一次；
+  中途被锁屏打断或收进托盘时会先存草稿，再进设置页时恢复（明文新密码不存草稿）。
 * **锁屏页**：整屏铺满、置顶（Win32 `SetWindowPos(HWND_TOPMOST)` + 去掉标题栏）、鼠标被 `ClipCursor` 限制在屏幕内，
   纯黑底 + 白色「强制休息中」+ 超大倒计时 + 掩码密码框 + 同宽的蓝色「解锁」胶囊；
   最下面一行小字告诉用户不输密码的话几点自动解锁（不重复上面那句话）。
@@ -453,6 +459,15 @@ logs\activity.jsonl                        # 机读：JSON 行，便于统计
 `StEdit`、`StCard`、`StPage`、`StHairline`、`StPill`。**注意状态要写全**：AWTK 在输入框为空时
 用 `empty` / `empty_focus` 状态取样式，漏了这些状态就会在没文字时退回主题的方角默认值。
 
+hover / 按压 / 焦点也都在样式层写好了：`over` / `pressed` / `focused` 各换一档实心色加 1px 位移
+（AWTK 没有 `scale()` 也没有过渡动画）。**但样式写了不等于会生效**：AWTK 里
+`widget->focusable` 默认是 `FALSE`，不 `widget_set_focusable(w, TRUE)` 的控件既拿不到键盘焦点，
+`focused` 状态也永远不参与画刷——焦点环根本画不出来。`MakeBtn` / `MakeEdit` /
+`MakeTextEdit` 里已经统一设了，新加控件时别忘了。
+
+浅色面上的错误文字用 `PAL.errorOnLight`（`#d70015`）而不是深色面的 `PAL.error`（`#ff3b30`）：
+后者在白底上只有 3.55:1，过不了 WCAG AA；调过的 `PAL.ink48`（`#6e6e73`）在小字号下也才够 4.5:1。
+
 改 `DESIGN.md` 里的 hex 时只要动 `theme.c` 里 `PAL` 的那一张表。
 
 ### 6.2 界面预览壳 `tools\uipreview.exe`
@@ -476,6 +491,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File test\preview\shootall.ps1 lo
 ```
 
 跳页用的是只有预览构建才编译的 `UiGoto()`（`ui.h` 里 `#ifdef ST_UI_PREVIEW`），正式 exe 里不存在。
+
+键盘操作也用预览壳验（预览壳不装键盘钩子——钩子在 `hooks.c`，只有正式 `main.c` 会 `HooksInstall`，
+所以 `PostMessage` 送键就能驱动 AWTK）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File test\preview\keytest.ps1 -Page settings -Keys tab,tab -Shot test\preview\kb.png
+powershell -NoProfile -ExecutionPolicy Bypass -File test\preview\keytest.ps1 -Page settings -Keys enter   # 日志里会出现「家长设置已保存：…」
+powershell -NoProfile -ExecutionPolicy Bypass -File test\preview\keytest.ps1 -Page models  -Keys ctrls    # 拉模型列表
+```
+
+`-Keys` 认 `tab` / `stab` / `enter` / `esc` / `ctrls` / `move:x,y`（`move:` 是 `WM_MOUSEMOVE`，
+用来做 hover）。`-Focus settings_save` 之类的会把焦点先放到某个控件上（配合截图看焦点环），
+`-State over|pressed|focused` 则强行把控件置成那一态。脚本会把日志尾部打出来，
+判据看日志（动作有没有真执行）加图（反馈看得见）。
 
 ## 7. 已知边界
 
@@ -617,6 +646,18 @@ legacy\build.ps1      AWTK 之前那版（纯 Win32 窗口 + 无 AWTK 依赖）�
   开关按钮是 `checked` / `over_of_checked`……只设 `normal` 的话，密码框在还没输字时会退回
   主题的方角灰底（圆角看着就像没生效）。`src/theme.c` 里的 `kAllStates` / `kEditStates` / `kBtnStates`
   就是为这个存在的，加新控件时照着写全。
+* **`widget->focusable` 默认是 `FALSE`**：AWTK 只有 XML 里写了 `focusable="true"` 才会真设上，
+  代码里 `button_create` / `edit_create` 出来的控件全都不是可聚焦的。后果不只是 Tab 走不动：
+  画刷选状态时走的是 `widget_is_focusable(w) && w->focused`，所以 `focused` 那套样式（焦点环）
+  也不会生效，看起来就像样式白写了。`MakeBtn` / `MakeEdit` / `MakeTextEdit` 里已补
+  `widget_set_focusable(..., TRUE)`。
+* **焦点存在窗口上，不在 `window_manager` 上**：`widget_get_focused_widget(window_manager())` 永远返回
+  `NULL`（`key_target` 挂在窗口 `g_win` 上），拿它判焦点会误以为“没焦点”，Tab 就永远停在第一个控件。
+  另外窗口自己的 `EVT_KEY_DOWN` 是在子控件之后才收到的：焦点控件（比如按钮）会把 Tab / Enter 吃掉
+  （AWTK 的 `widget_on_keydown_general` 自带 Tab 导航和 Enter 激活），应用层的按键处理只剩“没焦点时”那一路。
+* **置灰要用 `enable`，不是 `sensitive`**：AWTK 选样式态时只看 `enable`（沿父链往上找），
+  `sensitive=0` 只影响鼠标命中。所以“加载中就禁用按钮”得 `widget_set_enable(w, FALSE)`，
+  只设 `sensitive` 的话按钮还是蓝色但点不动（看着像没反应）。「获取列表」两个都设。
 * **PowerShell 传给 gcc 的参数引号会吞掉下一个参数**：`-DAWTK_RES_ROOT="..."` 这种带引号的宏
   会把紧跟其后的 `-I` 拼成一个带多余引号的怪 token，include 路径静默失效（只报“找不到头文件”）。
   `build.ps1` 改成把所有参数写进 gcc 响应文件（一行一个，路径用正斜杠，宏里的引号写 `\"`），

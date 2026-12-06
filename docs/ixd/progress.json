@@ -6,7 +6,7 @@
     "1": { "status": "partial", "file": null, "summary": "产品上下文写在 README.md §1（自律工具而非安全边界）；未单独出 phase1 文档" },
     "2": { "status": "partial", "file": null, "summary": "8 页单窗口重叠页面（状态/家长验证/设置/识别与密码/常用接口/模型列表/提醒/锁屏）；导航=同窗切页 + 托盘菜单；未单独出 phase2 文档" },
     "3": { "status": "pending", "file": null, "summary": null },
-    "4": { "status": "pending", "file": null, "summary": null, "pagesCompleted": [], "pagesTotal": 8 },
+    "4": { "status": "partial", "file": "docs/ixd/walkthrough-screentime.md", "summary": "每页的主动作 / 退出路径已定：Tab+Shift+Tab 页内走焦点、Enter 激活焦点控件或页主动作、Esc 取消返回、Ctrl+S 保存；锁屏无键盘退出路径（吞 ESC/Tab）；设置页未保存改动有草稿与两步确认", "pagesCompleted": ["status", "parent", "settings", "advanced", "presets", "models", "warn", "lock"], "pagesTotal": 8 },
     "5": { "status": "done", "file": "src/theme.h + src/theme.c（代码即规范）", "summary": "组件令牌已落地：按钮 5 型（蓝胶囊/珍珠胶囊/文字链接/chip/步进 chip）、StEdit 胶囊输入框、StCard、StHairline；状态需写全（empty/checked 等）" },
     "6": { "status": "done", "file": "DESIGN.md + src/theme.c", "summary": "视觉方向=Apple 风；单强调色 Action Blue #0066cc；浅色 canvas/parchment + 深色 tile/black 表面；1px 发丝线代替阴影；已实测对比度，ink48 与错误红未达 AA" },
     "7": {
@@ -19,10 +19,10 @@
     "8": {
       "status": "done",
       "file": "docs/ixd/walkthrough-screentime.md",
-      "summary": "47 项走查：28.0/43 = 65%；短板=可点尺寸与间距(0%)、键盘导航(0%)、加载状态(50%)；P0 三条：未保存改动保护 / Tab-Enter-Esc / hover-pressed 反馈",
-      "reviewRounds": 1,
-      "reviewResult": "需要调整交互（视觉层已达标）"
+      "summary": "第 2 轮走查：36.0/43 = 84%（第一轮 28.0/43 = 65%）；P0 三条已写进代码，键盘操作用 test/preview/keytest.ps1 端到端验过；hover/按压只写了样式还没拿到视觉证据",
+      "reviewRounds": 2,
+      "reviewResult": "交互主体已达标，剩 hover/按压证据与两条 P1 文案项"
     }
   },
-  "lastUpdated": "2026-12-06T20:10:00+08:00"
+  "lastUpdated": "2026-12-06T21:25:00+08:00"
 }

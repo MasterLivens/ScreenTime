@@ -69,4 +69,4 @@ public class Gfx {
 }
 "@
 }
-[void][Gfx]::Capture($ProcId, $Out)
+if ($ProcId -ne 0) { [void][Gfx]::Capture($ProcId, $Out) }   # ProcId=0 只加载类型，不抓图
