@@ -793,3 +793,11 @@ Win32 调用点”是另一个口径（只数调用），两个数字不必对�
 里调了 `gtk_init()`，`cmake/third_party_libs.cmake` 也因此 `pkg_check_modules(REQUIRED gtk+-3.0)`——
 CI 的 Linux job 必须装 `libgtk-3-dev`，否则 configure 8 秒就报
 `The following required packages were not found: - gtk+-3.0`。
+
+两个已踩过的 CI 坑（Windows）：
+* **CMake 在 windows-latest 默认选 Visual Studio 生成器**（多配置），`ctest --test-dir` 不指定
+  `-C Debug` 就跑不了（报 `Test not available without configuration`）。`core-tests` job 现在钉死
+  `-G Ninja`，跟 `build_awtk.ps1` 用同一套 MSYS2 gcc + ninja。
+* **脚本里写死 `D:\w64devkit\bin\gcc.exe` 会在 CI 上必挂**：`build.ps1` / `build_launcher.ps1`  /
+  `test\run_unit.ps1` 都按“先试本地路径，找不到就 `Get-Command gcc` 回落 PATH”写。新加编译脚本时
+  跟着这个写法，别只写本地路径。
