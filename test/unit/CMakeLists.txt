@@ -15,6 +15,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 if (MSVC)
   add_compile_options(/W4 /utf-8)
+  # model_list_test.c builds a long JSON with strcat on purpose
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 else()
   add_compile_options(-Wall -Wextra -finput-charset=UTF-8 -fexec-charset=UTF-8)
 endif()

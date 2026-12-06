@@ -136,7 +136,15 @@ jobs:
       - name: Build + run unit tests (ctest)
         shell: pwsh
         run: |
-          cmake -S test/unit -B build/unit-tests
+          # On Windows we must pin the generator: CMake's default is Visual Studio, which is
+          # multi-config, and then `ctest --test-dir` fails with "Test not available without
+          # configuration" (this job really did fail that way). Ninja + MSYS2 gcc is the same
+          # toolchain build_awtk.ps1 uses, so pin that.
+          if ($env:RUNNER_OS -eq 'Windows') {
+            cmake -S test/unit -B build/unit-tests -G Ninja -DCMAKE_BUILD_TYPE=Release
+          } else {
+            cmake -S test/unit -B build/unit-tests -DCMAKE_BUILD_TYPE=Release
+          }
           cmake --build build/unit-tests
           ctest --test-dir build/unit-tests --output-on-failure
 
@@ -144,10 +152,15 @@ jobs:
         shell: pwsh
         run: ./tools/win32_ratchet.ps1
 
-      - name: Run tests again through the plain script path
+      - name: Run tests through the plain script path (Linux/macOS)
         shell: bash
         if: runner.os != 'Windows'
         run: bash test/run_unit.sh
+
+      - name: Run tests through the plain script path (Windows)
+        shell: pwsh
+        if: runner.os == 'Windows'
+        run: ./test/run_unit.ps1
 
   # ---------------------------------------------------------------------------
   # The application itself: Windows only (see the note at the top).
