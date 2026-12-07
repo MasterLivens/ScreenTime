@@ -84,27 +84,27 @@ int main(int argc, char **argv)
         wprintf(L"         （说：%s）\n", why);
     }
     /* VisionAnalyze：真截图 -> POST /v1/chat/completions -> 抠 choices[0].message.content。
-       vision.c 整个换掉了传输，所以这条必须覆盖到（P3b）。 */
+       vision.c 整个换掉了传输，所以这条必须覆盖到（P3b）。图不能依赖 test/preview 下的截图：
+       那些是本地截的截图、没进 git，CI 上没有，于是自带一张 1x1 PNG（测的是 POST + 抠文本，
+       不是像素）。要换真图就设 ST_TEST_PNG。 */
     {
-        const char *png = getenv("ST_TEST_PNG");
-        if (!png || !*png) {
-            printf("== VisionAnalyze ==\n  [skip] 没给 ST_TEST_PNG（runner 会设）\n");
-        } else {
-            VisionResult vr;
-            WCHAR wp[512];
-            int v;
-            _snwprintf(cfg.api_url, sizeof cfg.api_url / sizeof(WCHAR), L"http://127.0.0.1:%d/v1", port);
-            wcsncpy(cfg.model, L"glm-4v-flash", sizeof cfg.model / sizeof(WCHAR) - 1);
-            MultiByteToWideChar(CP_UTF8, 0, png, -1, wp, 512);
-            memset(&vr, 0, sizeof vr);
-            printf("== VisionAnalyze -> %s ==\n", png);
-            v = VisionAnalyze(&cfg, wp, &vr);
-            CHECK(v == 1, "VisionAnalyze 成功");
-            CHECK(vr.status == 200, "HTTP 200");
-            if (vr.answer[0]) { printf("         （答："); PutW(vr.answer); printf("）\n"); }
-            CHECK(wcsstr(vr.answer, L"\u753b\u9762\u91cc\u6709\u4eba\u5728\u770b\u5c4f\u5e55") != NULL,
-                  "抠出 content 里的文本");
+        VisionResult vr;
+        WCHAR wp[512];
+        const char *pngPath = getenv("ST_TEST_PNG");
+        if (!pngPath || !*pngPath) {
+            static const unsigned char kPng[] = { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xfc, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0xab, 0xce, 0x36, 0x89, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82 };
+            FILE *f = fopen("st_probe.png", "wb");
+            if (f) { fwrite(kPng, 1, sizeof kPng, f); fclose(f); pngPath = "st_probe.png"; }
         }
+        _snwprintf(cfg.api_url, sizeof cfg.api_url / sizeof(WCHAR), L"http://127.0.0.1:%d/v1", port);
+        wcsncpy(cfg.model, L"glm-4v-flash", sizeof cfg.model / sizeof(WCHAR) - 1);
+        MultiByteToWideChar(CP_UTF8, 0, pngPath, -1, wp, 512);
+        memset(&vr, 0, sizeof vr);
+        printf("== VisionAnalyze -> %s ==\n", pngPath);
+        CHECK(VisionAnalyze(&cfg, wp, &vr) == 1, "VisionAnalyze 成功");
+        CHECK(vr.status == 200, "HTTP 200");
+        if (vr.answer[0]) { printf("         （答："); PutW(vr.answer); printf("）\n"); }
+        CHECK(wcsstr(vr.answer, L"画面里有人在看屏幕") != NULL, "抠出 content 里的文本");
     }
     if (g_fail) { printf("失败 %d 项\n", g_fail); return 1; }
     printf("全过\n");

@@ -44,10 +44,8 @@ if ($srv.HasExited) {
 
 $exitCode = 0
 try {
-    # VisionAnalyze needs a real PNG; any small one in the repo will do (the point is
-    # the POST + the answer extraction, not the pixels).
-    $png = Join-Path $root 'test/preview/taskbar.png'
-    if (Test-Path $png) { $env:ST_TEST_PNG = (Resolve-Path $png).Path }
+    # The test carries its own 1x1 PNG (test/preview/*.png are local screenshots and
+    # are NOT in git, so CI cannot depend on them). Set ST_TEST_PNG to try a real shot.
 
     Write-Host "== running the product path (ModelsFetch + VisionAnalyze) =="
     & $exe $Port
