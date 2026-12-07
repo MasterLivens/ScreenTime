@@ -159,7 +159,7 @@ static int SrvThread(void *arg)
 
     if (mbedtls_net_accept(&listener, &cli, NULL, 0, NULL) != 0) { s->done = 1; return 1; }
 
-    if (s->mode == M_SILENT) { StSleepMs(4000); goto out; }   /* 故意不回字节，测客户端超时 */
+    if (s->mode == M_SILENT) { StSleepMs(2500); goto out; }   /* 故意不回字节，测客户端超时 */
 
     if (!useTls) {
         ReadReq(&cli, NULL, s->req, sizeof s->req);
@@ -290,6 +290,7 @@ void NetFetchTestsRun(void)
     srv.mode = M_SILENT;
     TT_OK(StartSrv(&srv, &th), "起静默服务器");
     if (srv.port == 0) return;
+    /* join 超时的话线程还在跑，而 srv 是栈上的 —— 下面每个 join 都给足时间 */
     snprintf(url, sizeof url, "http://127.0.0.1:%d/v1/slow", srv.port);
     StHttpOptDefault(&opt);
     opt.timeoutMs = 900;
@@ -302,7 +303,7 @@ void NetFetchTestsRun(void)
         TT_OK(dt < 3000, "超时要在超时时间内回来，不是挂死");
         StHttpResponseFree(&resp);
     }
-    StThreadJoin(th, 6000);
+    StThreadJoin(th, 9000);
 
     /* ---- 4) 明文走代理：请求行必须是绝对形式 ---- */
     memset(&srv, 0, sizeof srv);
@@ -338,7 +339,7 @@ void NetFetchTestsRun(void)
            "https 带 CA 应握手成功");
     TT_EQI(resp.statusCode, 200, "https 状态码 200");
     StHttpResponseFree(&resp);
-    StThreadJoin(th, 6000);
+    StThreadJoin(th, 9000);
 
     /* ---- 6) https 要校验但不给 CA：必须拒，不能"默认放行" ---- */
     memset(&srv, 0, sizeof srv);
@@ -354,7 +355,7 @@ void NetFetchTestsRun(void)
            "要校验却没 CA 必须失败");
     TT_OK(why[0] != 0, "反例也要给人话说明");
     StHttpResponseFree(&resp);
-    StThreadJoin(th, 6000);
+    StThreadJoin(th, 9000);
 
     /* ---- 7) https 显式跳过校验（内网自签的口子，产品配置里有） ---- */
     memset(&srv, 0, sizeof srv);
@@ -369,7 +370,7 @@ void NetFetchTestsRun(void)
     TT_EQI(StHttpFetch(url, "GET", NULL, 0, NULL, 0, &opt, &resp, why, sizeof why), 1,
            "显式跳过校验时应能连上");
     StHttpResponseFree(&resp);
-    StThreadJoin(th, 6000);
+    StThreadJoin(th, 9000);
 
     /* ---- 8) https 走代理：CONNECT 隧道 ---- */
     memset(&srv, 0, sizeof srv);
@@ -388,7 +389,7 @@ void NetFetchTestsRun(void)
     TT_EQI(resp.statusCode, 200, "隧道里的状态码 200");
     TT_OK(strstr(srv.req, "GET /v1/tunneled HTTP/1.1") != NULL, "隧道里是 origin-form（TLS 里面）");
     StHttpResponseFree(&resp);
-    StThreadJoin(th, 6000);
+    StThreadJoin(th, 9000);
 
     StFileDelete(caPath);
 

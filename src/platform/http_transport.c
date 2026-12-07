@@ -209,6 +209,10 @@ int StHttpFetch(const char *urlUtf8, const char *method,
     }
     if (bodyLen < 0) bodyLen = 0;
 
+    /* 先 Init：调用方无论成败都会 StHttpResponseFree(resp)，这里要是提前返回而没
+       Init，它就变成 free 未初始化的指针 —— macOS 上 CI 就是这么 SEGFAULT 的。 */
+    StHttpResponseInit(resp);
+
     if (!StUrlParse(urlUtf8, &url, why, whyCap)) return 0;
     isTls = StUrlIsTls(&url);
     useProxy = (opt.proxyUtf8 && *opt.proxyUtf8);
@@ -231,7 +235,6 @@ int StHttpFetch(const char *urlUtf8, const char *method,
     mbedtls_x509_crt_init(&ca);
     mbedtls_ctr_drbg_init(&drbg);
     mbedtls_entropy_init(&entropy);
-    StHttpResponseInit(resp);
 
     /* 注意：mbedTLS 的 connect 是阻塞的 —— DNS 和 TCP 握手本身没有界，界住的是之后的读写。
        要界住 connect 得自己写非阻塞 connect；产品侧靠"出网都在工作线程"保证界面不冻结。 */
