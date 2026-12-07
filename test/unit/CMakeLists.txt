@@ -36,6 +36,7 @@ add_executable(st_core_tests
   blob_test.c
   http_test.c
   platform_test.c
+  window_test.c
 )
 
 # Two entry points, one source of truth:
@@ -65,14 +66,16 @@ if (TARGET st_platform)
   target_link_libraries(st_core_tests st_platform)
 else()
   if (WIN32)
-    target_sources(st_core_tests PRIVATE ${ST_ROOT}/src/platform/win32/platform_win32.c)
+    target_sources(st_core_tests PRIVATE ${ST_ROOT}/src/platform/win32/platform_win32.c
+                   ${ST_ROOT}/src/platform/win32/window_win32.c)
     if (MSVC)
       target_link_libraries(st_core_tests bcrypt.lib shell32.lib ole32.lib)
     else()
       target_link_libraries(st_core_tests bcrypt shell32 ole32)
     endif()
   else()
-    target_sources(st_core_tests PRIVATE ${ST_ROOT}/src/platform/posix/platform_posix.c)
+    target_sources(st_core_tests PRIVATE ${ST_ROOT}/src/platform/posix/platform_posix.c
+                   ${ST_ROOT}/src/platform/posix/window_posix.c)
     set(THREADS_PREFER_PTHREAD_FLAG ON)
     find_package(Threads REQUIRED)
     target_link_libraries(st_core_tests Threads::Threads)

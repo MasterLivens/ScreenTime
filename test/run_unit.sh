@@ -22,7 +22,7 @@ mkdir -p "$OUT"
   src/core/crypto.c \
   src/core/blob.c \
   src/core/http.c \
-  src/platform/posix/platform_posix.c \
+  src/platform/posix/platform_posix.c src/platform/posix/window_posix.c \
   test/unit/tinytest.c \
   test/unit/main.c \
   test/unit/session_test.c \
@@ -32,7 +32,7 @@ mkdir -p "$OUT"
   test/unit/crypto_test.c \
   test/unit/blob_test.c \
   test/unit/http_test.c \
-  test/unit/platform_test.c \
+  test/unit/platform_test.c window_test.c \
   -o "$OUT/st_core_tests" -lm -lpthread
 
 "$OUT/st_core_tests"

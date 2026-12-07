@@ -74,9 +74,13 @@ endif()
 # CI question, not a guess -- the core-tests job links it on Linux/macOS.
 # ---------------------------------------------------------------------------
 if (WIN32)
-  add_library(st_platform STATIC src/platform/win32/platform_win32.c)
+  add_library(st_platform STATIC
+    src/platform/win32/platform_win32.c
+    src/platform/win32/window_win32.c)
 else()
-  add_library(st_platform STATIC src/platform/posix/platform_posix.c)
+  add_library(st_platform STATIC
+    src/platform/posix/platform_posix.c
+    src/platform/posix/window_posix.c)
 endif()
 target_include_directories(st_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if (MSVC)

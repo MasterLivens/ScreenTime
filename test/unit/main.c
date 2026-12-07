@@ -8,6 +8,7 @@ void CryptoTestsRun(void);
 void BlobTestsRun(void);
 void HttpTestsRun(void);
 void PlatformTestsRun(void);
+void WindowTestsRun(void);
 #ifdef ST_HAVE_TLS_TESTS
 void TlsTests_Run(void);
 void NetFetchTestsRun(void);
@@ -28,6 +29,7 @@ int main(void) {
   BlobTestsRun();
   HttpTestsRun();
   PlatformTestsRun();
+  WindowTestsRun();
 #ifdef ST_HAVE_TLS_TESTS
   TlsTests_Run();
   NetFetchTestsRun();

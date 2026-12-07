@@ -17,6 +17,7 @@
 #include "ui.h"
 #include "core/session.h"
 #include "platform/platform.h"
+#include "platform/window.h"
 
 /* ---------------- 全局状态 ---------------- */
 Config  g_cfg;
@@ -439,17 +440,22 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nS
     (void)hPrev; (void)lpCmdLine; (void)nShowCmd;
     g_hInst = hInstance;
 
-    SetProcessDPIAware();
+    StWinMakeProcessDpiAware();
 
     /* 单实例：已在运行时，让已运行实例把窗口显示出来（用于隐藏模式下家长重新打开设置）。
      * 锁本身在平台层：Windows 上还是原来那个命名互斥体 Local\\ScreenTimeSingleInstance，
      * Linux/macOS 上是 AppDir 里的 flock 锁文件（崩溃也会自动释放）。 */
     StSingle single;
     if (!StSingleAcquire(&single, "ScreenTimeSingleInstance")) {
-        HWND other = FindWindowW(L"ScreenTimeStatus", NULL);
-        if (other) PostMessageW(other, WM_SHOWREQ, 0, 0);
-        else MessageBoxW(NULL, L"屏幕使用时间管理已在运行中。", L"ScreenTime",
-                         MB_OK | MB_ICONINFORMATION);
+        StWin other = StWinFindByClass("ScreenTimeStatus");
+        if (other) {
+            /* 让已在运行的实例把窗口显示出来（消息 id 是应用自己定义的，接缝只管投递） */
+            if (!StWinPostUserMessage(other, WM_SHOWREQ))
+                LogEventW(L"已有一个实例在跑，但没能通知它显示窗口");
+        } else {
+            MessageBoxW(NULL, L"屏幕使用时间管理已在运行中。", L"ScreenTime",
+                        MB_OK | MB_ICONINFORMATION);
+        }
         return 0;
     }
 

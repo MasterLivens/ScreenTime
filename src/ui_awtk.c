@@ -30,6 +30,7 @@
 #include "theme.h"
 #include "util.h"
 #include "platform/platform.h"
+#include "platform/window.h"
 
 #ifndef AWTK_RES_ROOT
 #define AWTK_RES_ROOT "D:/Work/ScreenTime/third_party/awtk/res"
@@ -166,7 +167,7 @@ static int      g_trayAdded = 0;
 static int      g_hidden = 0;
 static int      g_wasHidden = 0;
 static int      g_fullscreen = 0;
-static RECT     g_savedRect;
+static StWinRect g_savedRect;      /* 进锁屏全屏前的位置，退出时放回去（接缝里的类型） */
 static int      g_topCnt = 0;
 static int      g_reloadFlashTicks = 0;   /* 「重载配置」的回执还能显示几个 tick */
 
@@ -428,25 +429,16 @@ static void HideOnCreateEnd(void) {
     UnhookWindowsHookEx(g_cbtHook);
     g_cbtHook = NULL;
   }
-  /* 去掉临时加上的 WS_EX_TOOLWINDOW，这样以后正常显示时任务栏还是会出按钮 */
-  if (g_sdlWnd != NULL) {
-    LONG_PTR ex = GetWindowLongPtrW(g_sdlWnd, GWL_EXSTYLE);
-    if (ex & WS_EX_TOOLWINDOW) {
-      SetWindowLongPtrW(g_sdlWnd, GWL_EXSTYLE, ex & ~WS_EX_TOOLWINDOW);
-    }
-  }
+  /* 去掉临时"不在任务栏出按钮"的状态，这样以后正常显示时任务栏还是会出按钮 */
+  if (g_sdlWnd != NULL) StWinSetInTaskbar(g_sdlWnd, 1);
 }
 
 static void FixWindowFrame(void) {
-  LONG_PTR st;
   if (!g_sdlWnd) return;
-  st = GetWindowLongPtrW(g_sdlWnd, GWL_STYLE);
-  st &= ~(WS_MAXIMIZEBOX | WS_THICKFRAME);
-  st |= WS_MINIMIZEBOX;
-  SetWindowLongPtrW(g_sdlWnd, GWL_STYLE, st);
-  SetWindowPos(g_sdlWnd, NULL, 0, 0, 0, 0,
-               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
-  /* 标题栏/任务栏图标（exe 里没有图标资源，用系统图标） */
+  /* 这是个状态窗：不该能最大化、也不能拖边框改大小（最小化按钮留着） */
+  StWinSetFramePlain(g_sdlWnd);
+  /* 标题栏/任务栏图标（exe 里没有图标资源，用系统图标）。
+     图标消息是 Windows 专有的，留在这一层，见 src/platform/window.h 顶部说明。 */
   if (g_appIcon != NULL) {
     SendMessageW(g_sdlWnd, WM_SETICON, ICON_SMALL, (LPARAM)g_appIcon);
     SendMessageW(g_sdlWnd, WM_SETICON, ICON_BIG, (LPARAM)g_appIcon);
@@ -454,74 +446,46 @@ static void FixWindowFrame(void) {
 }
 
 static void PlaceStatusWindow(void) {
-  RECT rc, wa;
-  int w, h;
+  StWinRect rc, wa;
   if (!g_sdlWnd) return;
-  if (!GetWindowRect(g_sdlWnd, &rc)) return;
-  w = rc.right - rc.left;
-  h = rc.bottom - rc.top;
-  SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-  SetWindowPos(g_sdlWnd, NULL, wa.right - w - 24, wa.bottom - h - 12, 0, 0,
-               SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+  if (!StWinGetRect(g_sdlWnd, &rc)) return;
+  if (!StWinWorkArea(g_sdlWnd, &wa)) return;
+  StWinSetPos(g_sdlWnd, wa.x + wa.w - rc.w - 24, wa.y + wa.h - rc.h - 12, 0);
 }
 
-/* 把锁屏窗口强行拉到前台并拿到键盘焦点。
-   Windows 有「前台锁定」：后台进程直接 SetForegroundWindow 常常失败，
-   所以先 AttachThreadInput 到当前前台线程再抢。 */
+/* 把窗口强行拉到前台并拿到键盘焦点。"前台锁定"那套（AttachThreadInput 到当前前台
+   线程再抢）在接缝里：见 src/platform/win32/window_win32.c 的 StWinRaise。 */
 static void ForceForeground(void) {
-  HWND fg;
-  DWORD myTid, fgTid = 0;
   if (!g_sdlWnd) return;
-  fg = GetForegroundWindow();
-  myTid = GetCurrentThreadId();
-  if (fg != g_sdlWnd) {
-    if (fg) fgTid = GetWindowThreadProcessId(fg, NULL);
-    if (fgTid && fgTid != myTid) AttachThreadInput(myTid, fgTid, TRUE);
-    BringWindowToTop(g_sdlWnd);
-    SetForegroundWindow(g_sdlWnd);
-    SetActiveWindow(g_sdlWnd);
-    if (fgTid && fgTid != myTid) AttachThreadInput(myTid, fgTid, FALSE);
-  }
-  if (GetFocus() != g_sdlWnd) SetFocus(g_sdlWnd);
+  StWinRaise(g_sdlWnd);
+  StWinFocus(g_sdlWnd);
 }
 
 static void EnterFullscreen(void) {
   native_window_t* nw = TheNativeWindow();
-  int vx, vy, vw, vh;
+  StWinRect vs;
   if (!g_sdlWnd) return;
-  /* 窗口可能被「显示桌面」/显示模式切换弄成最小化，最小化状态下
-     SetWindowPos 不会把它显示出来（锁屏就白锁了），必须先还原。 */
-  if (IsIconic(g_sdlWnd)) ShowWindow(g_sdlWnd, SW_RESTORE);
-  GetWindowRect(g_sdlWnd, &g_savedRect);
+  /* 窗口可能被「显示桌面」/显示模式切换弄成最小化，最小化状态下改位置不会把它显示
+     出来（锁屏就白锁了），必须先还原。 */
+  if (StWinIsMinimized(g_sdlWnd)) StWinRestore(g_sdlWnd);
+  StWinGetRect(g_sdlWnd, &g_savedRect);
   if (nw) native_window_show_border(nw, FALSE);
-  vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-  vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-  vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-  vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-  if (vw <= 0 || vh <= 0) {
-    vx = 0; vy = 0;
-    vw = GetSystemMetrics(SM_CXSCREEN);
-    vh = GetSystemMetrics(SM_CYSCREEN);
-  }
-  SetWindowPos(g_sdlWnd, HWND_TOPMOST, vx, vy, vw, vh,
-               SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+  if (!StWinVirtualScreen(&vs)) return;
+  StWinCoverScreen(g_sdlWnd, &vs);
   ForceForeground();
-  {
-    RECT clip = { vx, vy, vx + vw, vy + vh };
-    ClipCursor(&clip);
-  }
+  /* 光标限制：不让用户把鼠标挪到锁屏外面去点别的东西。
+     这是有平台差异的能力（Wayland 客户端做不到），所以走接缝并允许失败。 */
+  if (!StWinClipRect(&vs))
+    LogEventW(L"光标限制不可用（锁屏期间可能能把鼠标挪出去）");
   g_fullscreen = 1;
 }
 
 static void ExitFullscreen(void) {
   native_window_t* nw = TheNativeWindow();
   if (!g_sdlWnd) return;
-  if (IsIconic(g_sdlWnd)) ShowWindow(g_sdlWnd, SW_RESTORE);
+  if (StWinIsMinimized(g_sdlWnd)) StWinRestore(g_sdlWnd);
   if (nw) native_window_show_border(nw, TRUE);
-  SetWindowPos(g_sdlWnd, HWND_NOTOPMOST,
-               g_savedRect.left, g_savedRect.top,
-               g_savedRect.right - g_savedRect.left, g_savedRect.bottom - g_savedRect.top,
-               SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  StWinReleaseScreen(g_sdlWnd, &g_savedRect);
   FixWindowFrame();
   PlaceStatusWindow();
   g_fullscreen = 0;
@@ -586,7 +550,9 @@ static void ShowTrayMenu(void) {
   AppendMenuW(menu, MF_STRING, BTN_RELOAD, L"重载配置");
   AppendMenuW(menu, MF_STRING, BTN_PARENT, L"家长设置（需密码）");
   GetCursorPos(&pt);
-  SetForegroundWindow(g_bridge);
+  /* 托盘菜单：Windows 要求先给拥有菜单的窗口前台，否则点外面菜单不关。
+     托盘这一块（含桥窗口）仍是 Windows 专有，见 window.h 顶部说明。 */
+  StWinRaise(g_bridge);
   TrackPopupMenuEx(menu, TPM_BOTTOMALIGN | TPM_LEFTALIGN, pt.x, pt.y, g_bridge, NULL);
   DestroyMenu(menu);
 }
@@ -594,7 +560,7 @@ static void ShowTrayMenu(void) {
 static void HideToTray(int balloon) {
   if (g_locked || !g_sdlWnd) return;
   TrayAdd();
-  ShowWindow(g_sdlWnd, SW_HIDE);
+  StWinShow(g_sdlWnd, 0);
   g_hidden = 1;
   TrayUpdateTip();
   LogEventW(L"窗口已隐藏到托盘（计时与锁屏继续运行）");
@@ -604,9 +570,9 @@ static void HideToTray(int balloon) {
 
 static void ShowFromTray(void) {
   if (g_locked || !g_sdlWnd) return;
-  ShowWindow(g_sdlWnd, SW_RESTORE);
-  ShowWindow(g_sdlWnd, SW_SHOW);
-  SetForegroundWindow(g_sdlWnd);
+  StWinRestore(g_sdlWnd);
+  StWinShow(g_sdlWnd, 1);
+  StWinRaise(g_sdlWnd);
   g_hidden = 0;
   TrayRemove();
   /* 在设置界面里被隐藏的话，恢复时要连窗口尺寸一起还原成状态窗口大小 */
@@ -1586,21 +1552,22 @@ static ret_t OnOpenDataDir(void* ctx, event_t* e) {
 
 /* 进入/退出设置：窗口临时放大 / 还原 */
 static void ResizeWindowTo(int lw, int lh) {
-  RECT wr, cr, wa;
+  StWinRect wr, cr, wa;
   int fw, fh, pw, ph, x, y;
   if (!g_sdlWnd) return;
-  GetWindowRect(g_sdlWnd, &wr);
-  GetClientRect(g_sdlWnd, &cr);
-  fw = (wr.right - wr.left) - cr.right;
-  fh = (wr.bottom - wr.top) - cr.bottom;
+  if (!StWinGetRect(g_sdlWnd, &wr)) return;
+  if (!StWinGetClientRect(g_sdlWnd, &cr)) return;
+  /* 外框比客户区大出来的那部分（边框 + 标题栏） */
+  fw = wr.w - cr.w;
+  fh = wr.h - cr.h;
   pw = (int)(lw * g_scale + 0.5) + fw;
   ph = (int)(lh * g_scale + 0.5) + fh;
-  SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-  x = wa.right - pw - 24;
-  y = wa.bottom - ph - 12;
-  if (x < wa.left) x = wa.left;
-  if (y < wa.top) y = wa.top;
-  SetWindowPos(g_sdlWnd, NULL, x, y, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+  if (!StWinWorkArea(g_sdlWnd, &wa)) { wa.x = 0; wa.y = 0; wa.w = pw; wa.h = ph; }
+  x = wa.x + wa.w - pw - 24;
+  y = wa.y + wa.h - ph - 12;
+  if (x < wa.x) x = wa.x;
+  if (y < wa.y) y = wa.y;
+  StWinSetRect(g_sdlWnd, x, y, pw, ph, 0);
 }
 
 static void ClearMsgAll(void) {
@@ -1653,8 +1620,7 @@ static int g_warnOnTop = 0;       /* 提醒期间临时置顶，保证不被别�
 static void WarnSetTop(int on) {
   if (g_sdlWnd == NULL || g_warnOnTop == on) return;
   g_warnOnTop = on;
-  SetWindowPos(g_sdlWnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  StWinSetTopmost(g_sdlWnd, on);
 }
 
 static void WarnUpdateCountdown(LONGLONG secs) {
@@ -2295,16 +2261,12 @@ static ret_t OnTimer(const timer_info_t* info) {
     } else {
       g_topCnt++;
       if ((g_topCnt & 5) == 1 && g_sdlWnd) {
-        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        StWinRect vs;
         /* 锁屏期间被最小化（显示桌面等）就立刻还原，否则锁屏形同虚设 */
-        if (IsIconic(g_sdlWnd)) ShowWindow(g_sdlWnd, SW_RESTORE);
-        SetWindowPos(g_sdlWnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_NOACTIVATE);
-        {
-          RECT clip = { vx, vy, vx + vw, vy + vh };
-          ClipCursor(&clip);
+        if (StWinIsMinimized(g_sdlWnd)) StWinRestore(g_sdlWnd);
+        if (StWinVirtualScreen(&vs)) {
+          StWinCoverScreen(g_sdlWnd, &vs);
+          StWinClipRect(&vs);
         }
       }
       if ((g_topCnt & 3) == 1 && g_sdlWnd) ForceForeground();
@@ -2323,12 +2285,11 @@ static ret_t OnTimer(const timer_info_t* info) {
     ModelsTick();                       /* 距离休息不足 warn_minutes 时弹倒计时小窗 */
     /* 分辨率/DPI 变了（或用户把窗口拖出屏幕）时把状态窗口重新贴回右下角 */
     if ((tick & 7) == 3 && g_sdlWnd && !g_hidden) {
-      RECT rc, wa;
-      if (GetWindowRect(g_sdlWnd, &rc) &&
-          SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
-        if (rc.left < wa.left || rc.top < wa.top ||
-            rc.right > wa.right || rc.bottom > wa.bottom) {
-          PlaceStatusWindow();
+      StWinRect rc, wa;
+      if (StWinGetRect(g_sdlWnd, &rc) && StWinWorkArea(g_sdlWnd, &wa)) {
+        if (rc.x < wa.x || rc.y < wa.y ||
+            rc.x + rc.w > wa.x + wa.w || rc.y + rc.h > wa.y + wa.h) {
+          PlaceStatusWindow();          /* 分辨率/DPI 变了或被拖出屏幕：贴回右下角 */
         }
       }
     }
@@ -2393,7 +2354,7 @@ void LockEnd(int autoUnlock) {
 
   InterlockedExchange(&g_locked, 0);
   HooksSetLocked(0);
-  ClipCursor(NULL);
+  StWinClipRect(NULL);
 
   SwitchPage(PAGE_STATUS);
   ExitFullscreen();
@@ -2404,14 +2365,14 @@ void LockEnd(int autoUnlock) {
                               g_pendingPenaltyMs, 5 * 60000);
 
   if (g_wasHidden) {
-    if (g_sdlWnd) ShowWindow(g_sdlWnd, SW_HIDE);
+    if (g_sdlWnd) StWinShow(g_sdlWnd, 0);
     g_hidden = 1;
     TrayAdd();
   } else {
     g_hidden = 0;
     if (g_sdlWnd) {
-      ShowWindow(g_sdlWnd, SW_SHOW);
-      SetForegroundWindow(g_sdlWnd);
+      StWinShow(g_sdlWnd, 1);
+      StWinRaise(g_sdlWnd);
     }
   }
 
@@ -2528,7 +2489,7 @@ int UiInit(void) {
   HookSdlWindow();
   /* 先藏起来再做后面的布局：CBT 钩子只保证"创建时在屏幕外"，
      而 PlaceStatusWindow 会把窗口挪到右下角，那一下仍然会被看到。 */
-  if (g_sdlWnd) ShowWindow(g_sdlWnd, SW_HIDE);
+  if (g_sdlWnd) StWinShow(g_sdlWnd, 0);
   FixWindowFrame();
 
   BuildStatusPage();
@@ -2552,8 +2513,8 @@ int UiInit(void) {
     LogEventW(L"启动隐藏：窗口全程未出现在屏幕上（无闪烁）");
   } else if (g_sdlWnd) {
     if (g_win) widget_invalidate_force(g_win, NULL);
-    ShowWindow(g_sdlWnd, SW_SHOW);
-    SetForegroundWindow(g_sdlWnd);
+    StWinShow(g_sdlWnd, 1);
+    StWinRaise(g_sdlWnd);
     LogEventW(L"启动显示：窗口已贴到右下角");
   }
 
@@ -2643,6 +2604,6 @@ void UiGoto(StPageId page) {
 
 void UiShutdown(void) {
   TrayRemove();
-  ClipCursor(NULL);
+  StWinClipRect(NULL);
   tk_exit();
 }

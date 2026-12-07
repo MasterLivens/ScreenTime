@@ -32,6 +32,7 @@
 
 #include "media.h"
 #include "platform/platform.h"
+#include "platform/window.h"
 
 /* ---------------------------------------------------------------------------
  * MinGW 的 endpointvolume.h 只前向声明了 IAudioMeterInformation，没有 vtable 定义，
@@ -258,7 +259,7 @@ static int IsFullscreenWindow(HWND h)
    （D3D 独占全屏时窗口矩形不一定等于屏，状态查询能补上） */
 static int ForegroundIsFullscreen(void)
 {
-    HWND fg = GetForegroundWindow();
+    HWND fg = (HWND)StWinForeground();
     QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
 
     if (IsFullscreenWindow(fg)) return 1;
