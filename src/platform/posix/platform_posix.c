@@ -334,8 +334,11 @@ int StDirScan(const char *dirUtf8, StDirEntry **outEntries, int *outCount)
     while ((de = readdir(d)) != NULL) {
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
         char full[PATH_MAX];
-        if ((int)strlen(dirUtf8) + 1 + (int)strlen(de->d_name) + 1 >= (int)sizeof full) continue;
-        snprintf(full, sizeof full, "%s/%s", dirUtf8, de->d_name);
+        size_t dl = strlen(dirUtf8), nl2 = strlen(de->d_name);
+        /* 拼路径不用 snprintf：gcc 对 "%s/%s" 会报可能截断，而这里本来就有长度检查 */
+        if (dl + 1 + nl2 + 1 > sizeof full) continue;
+        memcpy(full, dirUtf8, dl); full[dl] = 0x2f;
+        memcpy(full + dl + 1, de->d_name, nl2 + 1);
         struct stat st;
         if (stat(full, &st) != 0) continue;
 

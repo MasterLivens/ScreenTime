@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$baselineFile = Join-Path $root 'docs\porting\win32-baseline.txt'
+$baselineFile = Join-Path (Join-Path $root 'docs') (Join-Path 'porting' 'win32-baseline.txt')
 
 # Grouped by the porting plan's work packages, so a growing number can be read
 # as "which package regressed" instead of just "it got worse".
@@ -88,10 +88,15 @@ function Get-CodeOnly([string]$path) {
 #                Win32 is still leaking into the app layers. The *interface*
 #                src\platform\platform.h must stay OS-neutral (checked below),
 #                and the seam's own count is printed so growth there is visible.
-$files = @(Get-ChildItem -Path (Join-Path $root 'src') -Recurse -Include '*.c','*.h' |
-           Where-Object { $_.FullName -notmatch '\\src\\core\\' -and
-                          $_.FullName -notmatch '\\src\\platform\\' })
-$platFiles = @(Get-ChildItem -Path (Join-Path $root 'src\platform') -Recurse -Include '*.c')
+# NB: separators. On Linux/macOS PowerShell FullName uses '/', so matching '\\src\\core\\'
+# never matches and the exclusions silently stop working (that made the count on
+# the ubuntu runner 22 higher than on Windows - the seam was being counted).
+function Get-NormalizedPath([string]$p) { return $p.Replace('\', '/') }
+$srcDir = Join-Path $root 'src'
+$files = @(Get-ChildItem -Path $srcDir -Recurse -Include '*.c','*.h' |
+           Where-Object { (Get-NormalizedPath $_.FullName) -notmatch '/src/core/' -and
+                          (Get-NormalizedPath $_.FullName) -notmatch '/src/platform/' })
+$platFiles = @(Get-ChildItem -Path (Join-Path $srcDir 'platform') -Recurse -Include '*.c')
 $code = @{}
 foreach ($f in $files) { $code[$f.FullName] = Get-CodeOnly $f.FullName }
 
@@ -106,7 +111,7 @@ foreach ($name in $groups.Keys) {
 }
 
 # ---- core purity: src/core must compile without windows.h / AWTK ------------
-$coreFiles = @(Get-ChildItem -Path (Join-Path $root 'src\core') -Recurse -Include '*.c','*.h')
+$coreFiles = @(Get-ChildItem -Path (Join-Path (Join-Path $root 'src') 'core') -Recurse -Include '*.c','*.h')
 $coreViolations = @()
 foreach ($f in $coreFiles) {
   $t = Get-CodeOnly $f.FullName
@@ -134,7 +139,7 @@ Write-Host ('core purity checked: {0} files: {1}' -f $coreFiles.Count, $coreName
 # The platform *interface* is included by app code all over the place, so it has
 # to stay OS-neutral: HANDLE / HWND / pthread_* / dirent in platform.h would leak
 # straight back into main.c and we would be back where we started.
-$iface = Join-Path $root 'src\platform\platform.h'
+$iface = Join-Path (Join-Path (Join-Path $root 'src') 'platform') 'platform.h'
 if (Test-Path $iface) {
   $t = Get-CodeOnly $iface
   foreach ($bad in @('#\s*include\s*[<"](windows|awtk|unistd|dirent|pthread)','\bHWND\b','\bHANDLE\b','\bLONGLONG\b','__declspec','\bBCrypt','\bWinHttp','\bpthread_')) {
