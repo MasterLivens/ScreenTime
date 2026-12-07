@@ -272,6 +272,28 @@ static void TestFsRoundtrip(void)
         StFileDelete(ap);
     }
 
+    /* 隐藏属性：Windows 有属性位，POSIX 没有（那边靠 . 前缀的命名约定）。
+       接口只保证两件事：文件不存在 -> 0；文件在 -> 1（POSIX 上是什么都不做的成功）。
+       config.dat 的文件名是冻结格式，不能改成 .config.dat，所以这个差异只能留在接缝里。 */
+    {
+        char hp[700];
+        const char hi[2] = { 'x', 0 };
+        StPathJoin(TROOT, "hidden.dat", hp, (int)sizeof hp);
+        StFileDelete(hp);
+        TT_OK(!StFileHiddenSet(hp, 1), "文件不存在时设隐藏必须失败");
+        TT_EQI(StFileIsHidden(hp), 0, "不存在的文件不算隐藏");
+        TT_OK(StFileWrite(hp, hi, 1), "建隐藏探针文件");
+        TT_OK(StFileHiddenSet(hp, 1), "设隐藏");
+#ifdef _WIN32
+        TT_EQI(StFileIsHidden(hp), 1, "Windows 上隐藏位读得回来");
+#endif
+        TT_OK(StFileHiddenSet(hp, 0), "取消隐藏");
+#ifdef _WIN32
+        TT_EQI(StFileIsHidden(hp), 0, "取消之后隐藏位没了");
+#endif
+        StFileDelete(hp);
+    }
+
     /* 互斥锁：日志那种“多个线程写同一个文件”用它 */
     {
         StMutex m = StMutexCreate();

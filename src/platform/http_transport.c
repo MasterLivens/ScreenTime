@@ -45,11 +45,14 @@ static void TlsWhy(char *why, int cap, int code)
 
 static void CopyStr(char *dst, int cap, const char *src)
 {
+    size_t n;
     if (!dst || cap <= 0) return;
     dst[0] = 0;
     if (!src) return;
-    strncpy(dst, src, (size_t)(cap - 1));
-    dst[cap - 1] = 0;
+    n = strlen(src);
+    if (n > (size_t)(cap - 1)) n = (size_t)(cap - 1);
+    memcpy(dst, src, n);
+    dst[n] = 0;                       /* 用 memcpy + 显式长度，别让 strncpy 的截断语义招警告 */
 }
 
 void StHttpOptDefault(StHttpOpt *o)

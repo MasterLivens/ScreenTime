@@ -2,6 +2,7 @@
 #include "passwd.h"
 #include "crypt.h"
 #include "util.h"
+#include "platform/platform.h"
 #ifdef ST_PWDEBUG
 #include "logger.h"
 #endif
@@ -182,34 +183,35 @@ static int SiblingPath(const WCHAR *path, const WCHAR *ext, WCHAR *out, int cap)
 /* 返回：0=没有配置文件（用默认值） 1=读到了（加密） 2=读到了明文（需要重新加密保存） */
 int ConfigLoad(Config *c, const WCHAR *path)
 {
-    HANDLE h;
-    LARGE_INTEGER sz;
     char *raw = NULL;
-    DWORD got = 0;
+    void *buf = NULL;
+    int got = 0;
     int ret = 0;
+    char path8[1100];
+    char ini8[1100];
+    WCHAR ini[MAX_PATH];
 
     ConfigDefaults(c);
 
-    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-
-    if (h == INVALID_HANDLE_VALUE) {
+    /* P2c：文件读写走 src/platform（UTF-8 路径）。这层在 Windows 上是 CreateFileW，
+       在 Linux/macOS 上是 fopen —— 界面层的代码不用再带 OS 类型。 */
+    if (!WToUtf8(path, path8, (int)sizeof path8)) return 0;
+    if (!StFileRead(path8, &buf, &got)) {
+        raw = NULL;
         /* 兼容老版本：同目录同名的 config.ini（读完由调用方重新加密保存） */
-        WCHAR ini[MAX_PATH];
         if (!SiblingPath(path, L".ini", ini, MAX_PATH)) return 0;
-        if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) return 0;
-        h = CreateFileW(ini, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (h == INVALID_HANDLE_VALUE) return 0;
+        if (!WToUtf8(ini, ini8, (int)sizeof ini8)) return 0;
+        if (!StFileRead(ini8, &buf, &got)) return 0;
     }
-
-    GetFileSizeEx(h, &sz);
-    if (sz.QuadPart <= 0 || sz.QuadPart > (1 << 20)) { CloseHandle(h); return 0; }
-
-    raw = (char *)malloc((size_t)sz.QuadPart + 4);
-    if (!raw) { CloseHandle(h); return 0; }
-    ReadFile(h, raw, (DWORD)sz.QuadPart, &got, NULL);
-    CloseHandle(h);
+    raw = (char *)buf;
+    if (got <= 0 || got > (1 << 20)) { free(raw); return 0; }
+    /* StFileRead 分配的是精确长度；下面按 C 字符串处理（明文分支要 strlen），
+       所以多留一字节放 \0。 */
+    {
+        char *tmp = (char *)realloc(raw, (size_t)got + 1);
+        if (!tmp) { free(raw); return 0; }
+        raw = tmp;
+    }
     raw[got] = 0;
 
     if (CryptIsSealed(raw, (int)got)) {
@@ -300,26 +302,16 @@ static int BuildIniText(const Config *c, char *out, size_t cap)
         c->pw_iterations, hash, salt);
 }
 
-/* 写入文件并设隐藏属性（隐藏文件用 CREATE_ALWAYS + NORMAL 会被拒绝，要带上原属性） */
-static int WriteAllHidden(const WCHAR *path, const void *data, DWORD len)
+/* 写完再补隐藏位（Windows 有属性位；POSIX 没有这个概念，那边就是空操作） */
+static int WriteAllHidden(const WCHAR *path, const void *data, int len)
 {
-    DWORD attrs = GetFileAttributesW(path);
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-                           attrs != INVALID_FILE_ATTRIBUTES ? attrs : FILE_ATTRIBUTE_HIDDEN,
-                           NULL);
-    DWORD written = 0;
-    if (h == INVALID_HANDLE_VALUE) {
-        if (attrs != INVALID_FILE_ATTRIBUTES) SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
-        h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-                        FILE_ATTRIBUTE_HIDDEN, NULL);
-        if (h == INVALID_HANDLE_VALUE) return 0;
-    }
-    if (!WriteFile(h, data, len, &written, NULL) || written != len) {
-        CloseHandle(h);
-        return 0;
-    }
-    CloseHandle(h);
-    SetFileAttributesW(path, FILE_ATTRIBUTE_HIDDEN);
+    char p8[1100];
+    if (!WToUtf8(path, p8, (int)sizeof p8)) return 0;
+    /* 原子写：先写 <path>.sttmp 再改名盖过去。老实现要"先清隐藏位再 CREATE_ALWAYS"，
+       那是为了绕开隐藏文件不能被 CREATE_ALWAYS 盖的坑；改名路径不需要。
+       中途崩溃/掉电也就留下一个 .sttmp，配置文件不会变成半截。 */
+    if (!StFileWriteAtomic(p8, data, len)) return 0;
+    StFileHiddenSet(p8, 1);
     return 1;
 }
 
@@ -327,13 +319,15 @@ static int WriteAllHidden(const WCHAR *path, const void *data, DWORD len)
 static void RetireLegacyIni(const WCHAR *datPath)
 {
     WCHAR ini[MAX_PATH], bak[MAX_PATH];
+    char ini8[1100], bak8[1100];
     if (!datPath) return;
     if (!SiblingPath(datPath, L".ini", ini, MAX_PATH)) return;
     if (!SiblingPath(datPath, L".ini.bak", bak, MAX_PATH)) return;
-    if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) return;
-    SetFileAttributesW(ini, FILE_ATTRIBUTE_NORMAL);
-    DeleteFileW(bak);
-    MoveFileW(ini, bak);
+    if (!WToUtf8(ini, ini8, (int)sizeof ini8) || !WToUtf8(bak, bak8, (int)sizeof bak8)) return;
+    if (!StFileExists(ini8)) return;
+    StFileHiddenSet(ini8, 0);
+    StFileDelete(bak8);
+    StFileRename(ini8, bak8);
 }
 
 int ConfigSave(Config *c, const WCHAR *path)
@@ -348,7 +342,7 @@ int ConfigSave(Config *c, const WCHAR *path)
     if (n <= 0) return 0;
 
     if (!CryptSeal(text, n, &blob, &blobLen)) return 0;
-    ok = WriteAllHidden(path, blob, (DWORD)blobLen);
+    ok = WriteAllHidden(path, blob, blobLen);
     SecureZeroMemory(blob, blobLen);
     free(blob);
     SecureZeroMemory(text, sizeof(text));

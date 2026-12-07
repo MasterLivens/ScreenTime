@@ -134,6 +134,14 @@ int main(void)
      * （它内部会再 ConfigSave 一次）。这里照产品流程走。 */
     Check(ConfigFinalizePassword(&a, path) == 1, "生成口令哈希并加密保存");
 
+    /* 产品一直在 config.dat 上打隐藏属性；文件 IO 迁到平台层之后这个语义必须还在
+       （Linux 上没有隐藏位，那边 StFileHiddenSet 是空操作，所以只在 Windows 断言）。 */
+    {
+        DWORD at = GetFileAttributesW(path);
+        Check(at != INVALID_FILE_ATTRIBUTES, "文件在盘上");
+        Check((at & FILE_ATTRIBUTE_HIDDEN) != 0, "config.dat 仍然是隐藏属性");
+    }
+
     int fileLen = 0;
     unsigned char *file = ReadAll(path, &fileLen);
     Check(file != NULL && fileLen > 0, "文件写出来了");

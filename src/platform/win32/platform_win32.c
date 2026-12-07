@@ -298,6 +298,33 @@ int StFileDelete(const char *pathUtf8)
     return DeleteFileW(w) ? 1 : 0;
 }
 
+static DWORD AttrsOf(const char *pathUtf8)
+{
+    WCHAR w[MAX_PATH * 2];
+    if (!U2W(pathUtf8, w, (int)(sizeof w / sizeof w[0]))) return INVALID_FILE_ATTRIBUTES;
+    return GetFileAttributesW(w);
+}
+
+int StFileHiddenSet(const char *pathUtf8, int hidden)
+{
+    WCHAR w[MAX_PATH * 2];
+    DWORD a;
+    if (!U2W(pathUtf8, w, (int)(sizeof w / sizeof w[0]))) return 0;
+    a = GetFileAttributesW(w);
+    if (a == INVALID_FILE_ATTRIBUTES) return 0;
+    /* 只改 HIDDEN 位：别把 READONLY/DIRECTORY 顺手抹掉。
+       注意 CreateFileW(CREATE_ALWAYS) 盖一个隐藏文件会被拒，所以"写之前先清隐藏位、
+       写完再设回去"这套动作在 StFileWriteAtomic 之后补一刀就够了。 */
+    a = hidden ? (a | FILE_ATTRIBUTE_HIDDEN) : (a & ~FILE_ATTRIBUTE_HIDDEN);
+    return SetFileAttributesW(w, a) ? 1 : 0;
+}
+
+int StFileIsHidden(const char *pathUtf8)
+{
+    DWORD a = AttrsOf(pathUtf8);
+    return (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_HIDDEN)) ? 1 : 0;
+}
+
 int StFileRename(const char *fromUtf8, const char *toUtf8)
 {
     WCHAR wa[MAX_PATH * 2], wb[MAX_PATH * 2];

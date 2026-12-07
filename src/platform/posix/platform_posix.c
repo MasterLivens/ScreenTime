@@ -285,6 +285,21 @@ int StFileDelete(const char *pathUtf8)
     return remove(pathUtf8) == 0 ? 1 : 0;
 }
 
+/* POSIX 没有"隐藏属性"这一说（约定是文件名以 . 开头）。config.dat 的名字是冻结格式，
+   不能改名成 .config.dat，所以这里承认文件存在、什么都不做 —— 语义上是"没有这个概念"，
+   不是"失败了"：调用方（ConfigSave）在 Linux 上照样应该报告保存成功。 */
+int StFileHiddenSet(const char *pathUtf8, int hidden)
+{
+    (void)hidden;
+    return StFileExists(pathUtf8) ? 1 : 0;
+}
+
+int StFileIsHidden(const char *pathUtf8)
+{
+    (void)pathUtf8;
+    return 0;
+}
+
 int StFileRename(const char *fromUtf8, const char *toUtf8)
 {
     if (!fromUtf8 || !toUtf8) return 0;

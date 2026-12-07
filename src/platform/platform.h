@@ -70,6 +70,11 @@ int     StFileWriteAtomic(const char *pathUtf8, const void *data, int len);
 int     StFileDelete(const char *pathUtf8);
 int     StFileRename(const char *fromUtf8, const char *toUtf8);        /* 目标存在则覆盖 */
 int     StFileCopy(const char *fromUtf8, const char *toUtf8);
+/* "隐藏"这个概念：Windows 有属性位；POSIX 没有（那边是 . 前缀的命名约定）。
+ * config.dat 的名字是冻结的，不能改成 .config.dat，所以 POSIX 实现就是"承认存在、什么都不做"。
+ * 返回值：1=已按请求处理（文件存在），0=文件不存在/出错。 */
+int     StFileHiddenSet(const char *pathUtf8, int hidden);
+int     StFileIsHidden(const char *pathUtf8);        /* 0/1；POSIX 恒 0 */
 /* 追加写（日志用）：文件不存在就创建 */
 int     StFileAppend(const char *pathUtf8, const void *bytes, int len);
 
