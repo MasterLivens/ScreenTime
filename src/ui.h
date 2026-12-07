@@ -3,8 +3,10 @@
 
 #include <windows.h>
 
-/* 单实例：再次运行程序时，用这个消息让已经运行的实例把窗口显示出来 */
-#define WM_SHOWREQ (WM_APP + 2)
+/* 单实例：再次运行程序时，让已在运行的实例把窗口显示出来。
+   这里只给端点名（Windows 上是窗口类别名，见 src/platform/win32/shell_win32.c）；
+   "发什么事件"是接缝里的 StAuxWhat，不再是窗口消息。 */
+#define ST_AUX_CLASS "ScreenTimeStatus"
 
 /* AWTK 界面层 */
 int  UiInit(void);        /* 返回 0 表示失败 */

@@ -77,13 +77,20 @@ endif()
 if (WIN32)
   add_library(st_platform STATIC
     src/platform/win32/platform_win32.c
-    src/platform/win32/window_win32.c)
+    src/platform/win32/window_win32.c
+    src/platform/win32/shell_win32.c)
 else()
   add_library(st_platform STATIC
     src/platform/posix/platform_posix.c
     src/platform/posix/window_posix.c)
 endif()
 target_include_directories(st_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if (WIN32)
+  # 和 app 一样按 UNICODE 编：接缝里全是显式的 W API，但 IDC_ARROW / IDI_SHIELD
+  # 这类 MAKEINTRESOURCE 宏在非 UNICODE 视图下是 char*，喂给 LoadCursorW/LoadIconW 就编不过。
+  target_compile_definitions(st_platform PRIVATE
+    UNICODE _UNICODE _WIN32_WINNT=0x0601 _WIN32_IE=0x0600)
+endif()
 if (MSVC)
   target_link_libraries(st_platform PUBLIC bcrypt.lib shell32.lib ole32.lib)
 elseif (WIN32)

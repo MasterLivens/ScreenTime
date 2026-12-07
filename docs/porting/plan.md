@@ -127,7 +127,7 @@ extern const StPlatform* P;    /* 启动时按平台绑定 */
 | **P2** | `platform/common` + `platform/posix`：路径、单调时钟、线程、flock 单实例 | `test/unit` 加路径/时间/文件往返 | 同上 |
 | **P3** ✅已做完（加解密部分） | config.dat / 家长密码的加解密换成可移植实现（`src/core/crypto.c` + `src/core/blob.c`），CNG 只留 `BCryptGenRandom` | 已做：单测（标准向量 + Python 金样，三平台跑）；`test/run_cfgcompat.ps1` 和 CNG 字节级一致 + 双向互解 + 解真实 `config.dat`；`test/run_cfg_roundtrip.ps1` 走产品真路径；这三条都进了 app(windows) job | 已达成：189 项断言绿，Win32 引用 444→421 |
 | **P3b**（剩下） | HTTP：WinHTTP 换成可移植 HTTPS（AWTK 的 `3rd/mbedtls` 或 libcurl），放 `platform/` | 假服务器（本地 http + 自签 https）跑通 `/models` 与识别请求 | 网络层可移植 |
-| **P4** 🟡第一刀已做完 | UI 层去 Win32：窗口几何/置顶/最小化/前台/光标限制/工作区走 `src/platform/window.h` | 已做：`test/unit/window_test.c`（Windows 上真建探针窗口验语义，POSIX 半边同一份测试证明能编能返回 0），已编进 `ctest`（517 项）；P4 组 53→18；**还欠**：ubuntu 上编 `st_ui`、UI 快照回归（见下）、托盘/子类化没抽象（见 §8） | Linux 出现窗口（能力不足的地方降级并写日志，不装支持） |
+| **P4** 🟡两刀已做完 | UI 层去 Win32：窗口几何/置顶/最小化/前台/光标限制/工作区 + 托盘/消息端点/弹出菜单/窗口图标走 `src/platform/window.h` | 已做：`test/unit/window_test.c`（Windows 上真建探针窗口验语义，POSIX 半边同一份测试证明能编能返回 0），已编进 `ctest`；第二刀又把托盘/菜单/图标/端点收进接缝（P4 组 18→4，总数 267→243，见 §8.1）；**还欠**：ubuntu 上编 `st_ui`、UI 快照回归（见下）、SDL 窗口过程子类化（Windows 专有，见 §8） | Linux 出现窗口（能力不足的地方降级并写日志，不装支持） |
 | **P5** | 截图 + 视觉接口 | `test/integration`：抓一张屏、断言尺寸非零、PNG 能被解码 | 截图链路可用 |
 | **P6** | 输入监听 + 空闲 + 锁屏：X11（`XGrabKeyboard` + override-redirect 全屏窗）→ Wayland（layer-shell 独占键盘）→ 见 §4 | `test/integration --locked`：在 headless Weston/Cage 里跑锁屏客户端，断言锁屏层存在、按键被吞、超时自动解锁 | 完整功能（含 Wayland） |
 | **P7** | 媒体检测（PulseAudio/CoreAudio） | 单测只测判定逻辑（注入假数据） | 完整功能 |
@@ -470,10 +470,46 @@ portal 能部分绕，但代价是把锁屏强度降成"用户每次同意"。�
 | Win32 实现 `src/platform/win32/window_win32.c`：把 `ui_awtk.c` 里踩出来的动作原样搬进来（最小化状态下改位置不会显示，必须先 Restore；前台锁定要 `AttachThreadInput` 再抢） | ✅ |
 | POSIX 实现 `src/platform/posix/window_posix.c`：**诚实空实现** + `StWinHasFeature()` 全 0，编进 Linux/macOS 构建 | ✅ |
 | 界面层调用点迁移（`ui_awtk.c` / `main.c` / `media.c`）：`SetWindowPos`/`GetWindowRect`/`IsIconic`/`ShowWindow`/`SetForegroundWindow`/`ClipCursor`/`SPI_GETWORKAREA`/`SM_*VIRTUALSCREEN`/`FindWindowW`/`PostMessageW` 都走接缝 | ✅ P4 组 53→18 |
+| **第二刀（同一天）**：托盘 / 隐藏消息端点 / 弹出菜单 / 窗口图标进接缝 | ✅ 见下面 §8.1，P4 组 18→4，总数 267→243 |
 | `test/unit/window_test.c`：空句柄 9 个入口不崩、非法类别名、几何往返、只挪位置不改尺寸、客户区≤外框、置顶/取消、按类别名找到（单实例桥靠它） | ✅ 新增 31 项，`ctest` 517 项 0 失败 |
-| 刻意不抽象：托盘（Windows `Shell_NotifyIcon` vs Linux StatusNotifierItem/D-Bus）、SDL 窗口过程子类化 + 启动防闪烁（`WS_EX_TOOLWINDOW` + CBT 钩子）、`WM_SETICON`/`TrackPopupMenu` | 🟡 留在界面层，理由写在 `window.h` 顶上 |
+| ~~刻意不抽象：托盘、`WM_SETICON`、`TrackPopupMenu`~~ | ✅ 第二刀收了（语义在 `window.h`，实现 `src/platform/win32/shell_win32.c`） |
+| 仍然刻意不抽象：SDL 窗口过程子类化 + 启动防闪烁（`WS_EX_TOOLWINDOW` + CBT 钩子 + `WM_SYSCOMMAND` 拦截）、`GetCursorPos` | 🟡 前者 Windows 专有（X11/Wayland 下窗口归 WM/compositor 管），后者归 P6 输入层 |
 | ubuntu 上把界面层编起来（`st_ui`）+ UI 快照回归 | ❌ 下一步 |
 | 能力降级在 Linux 上的真实行为（锁屏全屏/光标限制）| ❌ 等 P6 的 layer-shell / X11 实现 |
+
+### 8.1 P4 第二刀：托盘 / 消息端点 / 菜单 / 图标
+
+接缝里新增四组语义（声明在 `src/platform/window.h`，Windows 实现在 `src/platform/win32/shell_win32.c`，
+POSIX 实现在 `window_posix.c` 里）：
+
+| 接口 | Windows 实现 | POSIX 实现 | 能力位 |
+| --- | --- | --- | --- |
+| `StAuxCreate` / `StAuxDestroy` / `StAuxSendToClass` | 隐藏消息窗口（`WS_EX_TOOLWINDOW`，放在屏幕外），同时是托盘图标的宿主；跨进程发事件靠窗口类别名 | 返回 NULL / 0：没有对应物，真要做得换成本地 socket 或 D-Bus 方法 | `ST_WIN_FEAT_AUX` |
+| `StTrayCreate` / `SetVisible` / `SetTip` / `Notify` / `Destroy` | `Shell_NotifyIconW`。没设 `NOTIFYICON_VERSION`，所以 `lParam` 里直接是鼠标消息（老写法，但十来年没坏过，改版时不趁机换） | 返回 NULL/0：Linux 托盘是 StatusNotifierItem over D-Bus，Wayland 本身没有托盘规范；桌面通知又是另一套 libnotify | `ST_WIN_FEAT_TRAY` |
+| `StMenuCreate` / `AddItem` / `AddSeparator` / `Track` / `Destroy` | `CreatePopupMenu` + `TrackPopupMenuEx(TPM_RETURNCMD)`：**阻塞并直接返回选中项 id**，所以界面层那个 `WM_COMMAND` 派发器整个消失了。弹之前 `SetForegroundWindow(owner)`、弹完补一个 `WM_NULL`，否则菜单点了不关 | 返回 NULL / `Track` 返回 -1 | `ST_WIN_FEAT_MENU` |
+| `StWinIconLoad` / `StWinIconDestroy` + `StWinSetIcon` | `LoadImageW`，拿不到就退回系统盾牌（跟改版前一致）；设图标发 `WM_SETICON` | 返回 NULL / 0：X11 是 `_NET_WM_ICON`，Wayland 的 xdg-toplevel 根本没有图标概念 | `ST_WIN_FEAT_ICON` |
+
+配套的四件事：
+
+* 能力位不只是「能不能」，而是**实现必须对得上**：`test/unit/window_test.c` 钉住「能力说没有，
+  `StAuxCreate`/`StMenuCreate`/`StTrayCreate`/`StWinIconLoad` 就必须返回 NULL，`StMenuTrack` 必须返回 -1」。
+  Linux 那半边的「诚实降级」从此不只是注释。
+* 启动时除了中文那行，再打一行 ASCII 的 `window caps: icon=… tray=… topmost=… clip=… fg=… aux=… menu=…`，
+  `test/smoke.ps1` 把 `window caps:` 加进必须存在的标记，CI 就钉住了「窗口接缝真的跑起来了」。
+* 「点关闭 = 隐藏到托盘」不再只靠子类化：SDL 把窗口管理器的「请关这个窗口」翻成 `SDL_QUIT`，
+  AWTK 主循环先派发 `EVT_REQUEST_QUIT_APP`（`main_loop_sdl.c`：只有 `widget_dispatch` 返回 `RET_OK` 才
+  `main_loop_quit`），监听者返回 `RET_STOP` 就拦下退出。这一条**三个平台都管用**；Windows 上子类化那道仍在，不冲突。
+* 第一刀里的 `StWinFindByClass` + `StWinPostUserMessage` 被 `StAuxSendToClass` 取代：界面层不该拿别人的
+  窗口句柄再投递窗口消息，只该说「给同名端点发一个 `ST_AUX_SHOWREQ`」。
+
+端到端验证（不是只验单测）：沙盒里 `start_hidden=1` 起 gl 构建，用 `_winprobe` 找到桥窗口，直接投递
+托盘回调消息（`WM_APP+0x30`，`lParam` 低位分别是 `WM_LBUTTONUP` / `WM_RBUTTONUP`）：
+左键 → 日志出现「窗口已显示」；右键 → 真的弹出 `#32768` 菜单窗口；再用真实鼠标点菜单第一项 →
+日志再出现「窗口已显示」。第二个实例启动后同样靠 `StAuxSendToClass` 把已运行实例的窗口带出来。
+
+顺手发现的产品缺口（**没动**，等用户决定）：托盘菜单里没有「退出」项，界面层也没有任何退出入口
+（`BridgeProc` 里那句 `PostQuitMessage` 从来不会被触发）。现在只能杀进程或注销退出；要加「退出」就得
+顺便决定要不要家长密码门（不然小孩第一下就点它）。
 
 顺手修掉一个 1.1.0 就有的显示 bug（不是移植引入的，`git log -S now100` 查到源头）：状态页
 "将在 HH:MM:SS 锁屏休息"实际显示的是"再过几秒"—— FILETIME 是 100ns 单位，代码写成

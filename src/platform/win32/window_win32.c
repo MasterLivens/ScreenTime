@@ -4,9 +4,7 @@
 
 #include "platform/window.h"
 
-/* 托盘的能力是有的，但实现还在 ui_awtk.c 里（它需要一个消息窗口 + 图标，
- * 跟 AWTK 的窗口生命周期绑在一起）。这一格留 1，是为了让界面层问的是"这台机器
- * 能不能干"，不是"接缝写完了没"。 */
+/* 托盘的能力是有的，实现也在这里（见 shell_win32.c：隐藏消息窗口 + 托盘 + 菜单）。 */
 int StWinHasFeature(int feature)
 {
     switch (feature) {
@@ -14,6 +12,9 @@ int StWinHasFeature(int feature)
     case ST_WIN_FEAT_CLIP:
     case ST_WIN_FEAT_FOREGROUND:
     case ST_WIN_FEAT_TRAY:
+    case ST_WIN_FEAT_AUX:
+    case ST_WIN_FEAT_MENU:
+    case ST_WIN_FEAT_ICON:
         return 1;
     default:
         return 0;
@@ -204,16 +205,4 @@ int StWinClipRect(const StWinRect *r)
         RECT clip = { r->x, r->y, r->x + r->w, r->y + r->h };
         return ClipCursor(&clip) ? 1 : 0;
     }
-}
-
-int StWinPostUserMessage(StWin w, int messageId)
-{
-    if (!w || messageId <= 0) return 0;
-    return PostMessageW((HWND)w, (UINT)messageId, 0, 0) ? 1 : 0;
-}
-
-StWin StWinFindByClass(const char *classUtf8)
-{
-    if (!classUtf8 || !*classUtf8) return NULL;
-    return (StWin)FindWindowA(classUtf8, NULL);
 }

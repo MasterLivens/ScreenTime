@@ -162,7 +162,7 @@ ctest --test-dir build\app_gl --output-on-failure             # 只跑 src\core 
 | --- | --- | --- |
 | `st_core` | `src\core\*.c` → 静态库（计时/惩罚/模型 JSON/颜色令牌/**加解密 + config.dat 容器**） | **Win / Linux / macOS 都要能编**（不碰 `windows.h`、不碰 AWTK、不碰 CNG） |
 | `st_core_tests` | `test\unit`，`ctest` 跑 | 三平台 |
-| `screentime` | 主程序（AWTK UI） | 目前仅 Windows（`src\*.c` 里还有 267 处 Win32 引用，见 §10 棘轮；`src\platform\` 已经接了一大半） |
+| `screentime` | 主程序（AWTK UI） | 目前仅 Windows（`src\*.c` 里还有 243 处 Win32 引用，见 §10 棘轮；`src\platform\` 已经接了一大半） |
 | `screentime_launcher` | GL/soft 探测启动器 | Windows |
 | `uipreview` | 界面预览壳（`build.ps1 -Preview`） | Windows |
 
@@ -980,6 +980,35 @@ FILETIME 单位是 100ns，代码写成 `(remain/1000)*10000`，把毫秒当成�
 锁屏**触发**时间在 `core/session.c` 里，一直是对的，只是这一行显示错。改完实测
 `已用 00:15 / 剩余 44:45 / 将在 17:31:03`（截图时刻 + 44:45）✅。
 
+### 10.0.8 托盘、菜单、图标、跨进程端点（P4 第二刀）
+
+接缝里多了四组语义（声明在 `src/platform/window.h`，Windows 实现在 `src/platform/win32/shell_win32.c`）：
+
+| 语义 | Windows | POSIX | 能力位 |
+|---|---|---|---|
+| `StAux*` 隐藏消息端点（托盘宿主 + 单实例接收端） | 隐藏消息窗口，跨进程按窗口类别名发事件 | NULL / 0 | `ST_WIN_FEAT_AUX` |
+| `StTray*` 托盘图标 + 气泡 | `Shell_NotifyIconW` | NULL / 0 | `ST_WIN_FEAT_TRAY` |
+| `StMenu*` 弹出菜单 | `TrackPopupMenuEx(TPM_RETURNCMD)`：阻塞直接返选中项 | NULL / -1 | `ST_WIN_FEAT_MENU` |
+| `StWinIcon*` 窗口图标 | `LoadImageW` + `WM_SETICON` | NULL / 0 | `ST_WIN_FEAT_ICON` |
+
+关键不是"又拆了几十个 Win32 调用"（棘轮 267→243，P4 组 18→4），而是**能力位和实现必须对得上**：
+`test/unit/window_test.c` 钉住"能力说没有，四个 Create/Load 就必须返 NULL，`StMenuTrack` 必须返 -1"——
+Linux 那半边的"诚实降级"从此有机器可查的证据，不再靠注释。
+
+另外两件事：
+
+* 启动时除了中文日志，再打一行 ASCII 的 `window caps: icon=… tray=… topmost=… clip=… fg=… aux=… menu=…`，
+  `test/smoke.ps1` 把 `window caps:` 列入必须出现的标记 —— Linux 上一眼能看见"为什么没托盘"。
+* "点关闭 = 隐藏到托盘"不再只靠子类化 SDL 窗口：SDL 会把窗口管理器的"请关这个窗口"翻成 `SDL_QUIT`，
+  AWTK 主循环先派发 `EVT_REQUEST_QUIT_APP`，监听者返 `RET_STOP` 就拦下退出。这一条**三个平台都管用**。
+
+验证不是只跑单测：沙盒里 `start_hidden=1` 起 gl 构建，给桥窗口投递托盘回调消息（左键→日志
+"窗口已显示"；右键→真弹出 `#32768` 菜单），再用真实鼠标点菜单第一项→窗口再次被带出来；
+第二个实例启动也能靠 `StAuxSendToClass` 把已运行实例的窗口叫出来。
+
+顺手发现的产品缺口（**没改**）：托盘菜单里没有"退出"，界面层也没有任何退出入口（旧代码里那句
+`PostQuitMessage` 从来不会被触发），现在只能杀进程/注销退出。要加就得顺便定：退出要不要家长密码门。
+
 ### 10.1 剩下的平台层
 
 **为什么程序只在 Windows 上编**：AWTK 本身是跨平台的（CI 里的 `awtk` job 就是证据），但本项目的
@@ -987,7 +1016,7 @@ FILETIME 单位是 100ns，代码写成 `(remain/1000)*10000`，把毫秒当成�
 
 | 模块 | Windows 依赖 | 移植到 Linux/macOS 需要 |
 |---|---|---|
-| `ui_awtk.c`（70 KB） | ~~`SetWindowPos`/`FindWindowW`/`ClipCursor`~~ **已进接缝**（§10.0.7）；剩托盘 `Shell_NotifyIcon`/窗口过程子类化/CBT 钩子 | X11/Wayland 或 Cocoa 的窗口与托盘（或改成纯 AWTK 内嵌托盘） |
+| `ui_awtk.c`（70 KB） | 窗口几何/置顶/前台/光标限制（§10.0.7）**和托盘/菜单/图标/消息端点（§10.0.8）都已进接缝**；剩窗口过程子类化 + CBT 钩子 | X11/Wayland 的窗口与托盘（托盘要走 StatusNotifierItem/D-Bus，macOS 走 NSStatusItem） |
 | `capture.c` | GDI `BitBlt` + GDI+ 存 PNG | X11 `XGetImage`/PipeWire、macOS `CGWindowListCreateImage` |
 | `hooks.c` | `WH_KEYBOARD_LL`/`WH_MOUSE_LL` | X11/evdev 输入监听、macOS `CGEventTap` |
 | ~~`config.c`/`crypt.c`~~ | **crypto 已可移植**（§4.3），文件 IO/隐藏属性已走平台层（§10.0.7）；注册表自启仍待移植 | 启动项：`.desktop` autostart / systemd user unit |
@@ -996,9 +1025,9 @@ FILETIME 单位是 100ns，代码写成 `(remain/1000)*10000`，把毫秒当成�
 | `media.c` | WASAPI/PDH（检测视频播放） | PulseAudio/CoreAudio + 窗口全屏检测 |
 | `main.c`/`logger.c`/`util.c` | `CreateMutexW`/`_beginthreadex`/`GetTickCount64` | pthreads + `clock_gettime`，文件 API 基本可移植 |
 
-粗算：**还剩 267 处 Win32 引用（见上面的分组）**；`src/platform/` 平台层已经立起来并接了一部分（§10.0.5），
-出网那一整块（79 处 WinHTTP）已经归零（§10.0.6），剩下的主要是 `config.c`/`util.c` 的文件 IO 和窗口/托盘/截图/
-输入那几个组。所以"Linux/macOS
+粗算：**还剩 243 处 Win32 引用（见上面的分组）**；`src/platform/` 平台层已经立起来并接了一部分（§10.0.5），
+出网那一整块（79 处 WinHTTP）已经归零（§10.0.6），窗口/托盘/菜单/图标那一块从 53 降到 4（§10.0.7、§10.0.8），
+剩下的主要是 `util.c`/`main.c` 里的路径与线程、截图、输入/锁屏、媒体检测那几个组。所以"Linux/macOS
 编译通过"不是加个 CI 就能得到的：得把上面这张表逐行换掉，CI 用矩阵守住每步。
 已经把 CI 建好、AWTK 的三平台构建固化、core 层加单测了，剩下的按下面的表逐模块推进，
 每完成一个就把对应平台加进 `app-*` job 的矩阵。

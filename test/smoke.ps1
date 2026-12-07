@@ -53,7 +53,7 @@ if (Test-Path $log) {
     # check cannot be broken by script encoding
     if ($txt -match 'code=0x') { Write-Host '##[error]crash marker found in activity.log'; $fail = $true }
     # ASCII-only markers that must appear once startup gets past config + AWTK init
-    foreach ($need in @('ScreenTime ', 'config.dat', 'AWTK')) {
+    foreach ($need in @('ScreenTime ', 'config.dat', 'AWTK', 'window caps:')) {
         if ($txt -notmatch [regex]::Escape($need)) {
             Write-Host "##[error]log never mentioned: $need"
             $fail = $true

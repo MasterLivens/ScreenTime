@@ -34,7 +34,7 @@ $sources = @(
     'src/core/crypto.c',
     'src/core/blob.c',
     'src/core/http.c',
-    'src/platform/win32/platform_win32.c src/platform/win32/window_win32.c',
+    'src/platform/win32/platform_win32.c src/platform/win32/window_win32.c src/platform/win32/shell_win32.c',
     'test/unit/tinytest.c',
     'test/unit/main.c',
     'test/unit/session_test.c',
@@ -54,6 +54,10 @@ New-Item -ItemType Directory -Force -Path 'out/unit' | Out-Null
 $flags = @(
     '-O1', '-g0', '-std=gnu11', '-Wall', '-Wextra',
     '-finput-charset=UTF-8', '-fexec-charset=UTF-8',
+    # shell_win32.c (the Win32 seam) only compiles with these: IDC_ARROW / IDI_SHIELD
+    # are char* in the non-UNICODE view, so LoadCursorW/LoadIconW reject them.
+    # Keep this file ASCII-only: PowerShell 5.1 decodes UTF-8-without-BOM as GBK.
+    '-DUNICODE', '-D_UNICODE', '-D_WIN32_WINNT=0x0601', '-D_WIN32_IE=0x0600',
     '-I', 'src'
 )
 $flags += $sources

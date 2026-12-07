@@ -447,12 +447,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nS
      * Linux/macOS 上是 AppDir 里的 flock 锁文件（崩溃也会自动释放）。 */
     StSingle single;
     if (!StSingleAcquire(&single, "ScreenTimeSingleInstance")) {
-        StWin other = StWinFindByClass("ScreenTimeStatus");
-        if (other) {
-            /* 让已在运行的实例把窗口显示出来（消息 id 是应用自己定义的，接缝只管投递） */
-            if (!StWinPostUserMessage(other, WM_SHOWREQ))
-                LogEventW(L"已有一个实例在跑，但没能通知它显示窗口");
-        } else {
+        /* 让已在运行的实例把窗口显示出来：端点名与界面层同一个（Windows 上就是那个
+           隐形的消息窗口）。返回 0 = 没找到端点，或本平台没这条跨进程通道。 */
+        if (!StAuxSendToClass(ST_AUX_CLASS, ST_AUX_SHOWREQ, 0)) {
+            LogEventW(L"已有一个实例在跑（没能通知它显示窗口：端点不在或本平台不支持）");
             MessageBoxW(NULL, L"屏幕使用时间管理已在运行中。", L"ScreenTime",
                         MB_OK | MB_ICONINFORMATION);
         }

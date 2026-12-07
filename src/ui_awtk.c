@@ -36,13 +36,12 @@
 #define AWTK_RES_ROOT "D:/Work/ScreenTime/third_party/awtk/res"
 #endif
 
-#define WM_TRAY        (WM_APP + 1)
-#define TRAY_UID       1
-
-#define BTN_REST       201
-#define BTN_RELOAD     202
-#define BTN_PARENT     205
-#define BTN_TRAY_SHOW  210
+/* 托盘右键菜单的项 id：只是界面层自己的编号，跟接缝里的 StMenu 对接。
+   窗口消息 id、NIM_*、TPM_* 这些全部只能待在 src/platform/win32/shell_win32.c。 */
+#define MENU_SHOW      210
+#define MENU_REST      201
+#define MENU_RELOAD    202
+#define MENU_PARENT    205
 
 /* 程序版本（和根目录 VERSION 保持一致） */
 /* 程序版本（和根目录 VERSION 保持一致）；定义在 appstate.h，main 与界面共用 */
@@ -97,7 +96,7 @@ static Config g_edit;              /* 设置界面的工作副本，点「保存
 /* 状态页 */
 static widget_t *g_lblHead, *g_lblBig, *g_lblL1, *g_lblL2;
 static widget_t *g_barBg, *g_barFg;
-static HICON      g_appIcon = NULL;
+static StWinIcon g_appIcon = NULL;  /* 窗口/托盘图标（接缝里的不透明句柄） */
 static widget_t *g_btnRest, *g_btnReload, *g_btnParent;
 static int        g_statusDark = -1;   /* 当前状态页是浅色面还是深色面 */
 
@@ -157,13 +156,15 @@ static widget_t *g_aBtnBack, *g_aBtnData, *g_aBtnSave;
 static widget_t *g_aBtnPresets, *g_aBtnModels;   /* 常用接口 / 获取模型 */
 
 
-/* ---------------- Win32 侧状态 ---------------- */
-static HWND     g_bridge = NULL;     /* 隐形顶层窗口：托盘 / 单实例 / 消息桥 */
+/* ---------------- Win32 侧状态 ----------------
+   g_aux / g_tray 是接缝里的不透明句柄（Windows 上是隐藏消息窗口 + 托盘图标）。
+   g_sdlWnd / g_sdlOld / g_cbtHook 仍是 HWND 级：子类化 SDL 窗口过程与启动防钩子
+   是 Windows 专有的（见 src/platform/window.h 顶部）。 */
+static StAux      g_aux = NULL;      /* 隐藏消息窗口：托盘宿主 / 单实例接收端 */
 static HWND     g_sdlWnd = NULL;     /* AWTK(SDL) 的真实顶层窗口 */
 static WNDPROC  g_sdlOld = NULL;
 static HHOOK    g_cbtHook = NULL;    /* 只在创建 AWTK 窗口期间挂着：把 WS_VISIBLE 摘掉 */
-static NOTIFYICONDATAW g_nid;
-static int      g_trayAdded = 0;
+static StTray   g_tray = NULL;       /* 托盘图标（NULL = 没有/本平台不支持） */
 static int      g_hidden = 0;
 static int      g_wasHidden = 0;
 static int      g_fullscreen = 0;
@@ -316,7 +317,7 @@ static void pick_res_root(char* out, size_t cap) {
 }
 
 /* ---------------- Win32 桥接窗口（托盘 / 单实例） ---------------- */
-static LRESULT CALLBACK BridgeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+static void OnAux(void *ctx, int what, int value);
 
 static BOOL CALLBACK EnumSdlCb(HWND h, LPARAM lp) {
   DWORD p = 0;
@@ -335,49 +336,25 @@ static HWND FindTopSdlWindow(void) {
   return found;
 }
 
-static void BridgeCreate(void) {
-  WNDCLASSEXW wc;
-  memset(&wc, 0, sizeof(wc));
-  wc.cbSize        = sizeof(wc);
-  wc.lpfnWndProc   = BridgeProc;
-  wc.hInstance     = GetModuleHandleW(NULL);
-  wc.hCursor       = LoadCursorW(NULL, IDC_ARROW);
-  wc.lpszClassName = L"ScreenTimeStatus";
-  RegisterClassExW(&wc);
-
-  g_bridge = CreateWindowExW(WS_EX_TOOLWINDOW, L"ScreenTimeStatus", L"屏幕使用时间管理",
-                             WS_POPUP, -32000, -32000, 2, 2,
-                             NULL, NULL, GetModuleHandleW(NULL), NULL);
+/* 应端点（Windows 上是隐藏消息窗口，也是托盘图标的宿主）。
+   窗口类别名就是单实例的寻址依据，main.c 里第二个实例用 StAuxSendToClass 同名发事件。 */
+static void AuxCreate(void) {
+  g_aux = StAuxCreate(ST_AUX_CLASS, "屏幕使用时间管理", OnAux, NULL);
+  if (g_aux == NULL) {
+    LogEventW(L"警告：本平台不支持消息端点/托盘（能力位 ST_WIN_FEAT_AUX=0）；"
+              L"托盘图标不可用，再开一次程序也不会把窗口带出来");
+  }
 }
 
-static LRESULT CALLBACK BridgeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-  switch (msg) {
-    case WM_TRAY:
-      if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == WM_LBUTTONDBLCLK) {
-        ShowFromTray();
-      } else if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU) {
-        ShowTrayMenu();
-      }
-      return 0;
-    case WM_SHOWREQ:
-      ShowFromTray();
-      return 0;
-    case WM_COMMAND:
-      switch (LOWORD(wp)) {
-        case BTN_TRAY_SHOW: ShowFromTray(); break;
-        case BTN_REST:      DoRest(); break;
-        case BTN_RELOAD:    DoReload(); break;
-        case BTN_PARENT:    DoParent(); break;
-      }
-      return 0;
-    case WM_CLOSE:
-      HideToTray(0);
-      return 0;
-    case WM_DESTROY:
-      PostQuitMessage(0);
-      return 0;
+/* 托盘点击、第二个实例的"显示窗口"请求，都从这里回来（语义见 src/platform/window.h）。 */
+static void OnAux(void *ctx, int what, int value) {
+  (void)ctx; (void)value;
+  switch (what) {
+    case ST_AUX_SHOWREQ:                        ShowFromTray(); break;
+    case ST_AUX_TRAY_CLICK:                     ShowFromTray(); break;
+    case ST_AUX_TRAY_MENU:                      ShowTrayMenu(); break;
+    default: break;
   }
-  return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 /* ---------------- 子类化 AWTK 的 SDL 窗口：吞掉关闭 / 最大化 ---------------- */
@@ -453,11 +430,8 @@ static void FixWindowFrame(void) {
   /* 这是个状态窗：不该能最大化、也不能拖边框改大小（最小化按钮留着） */
   StWinSetFramePlain(g_sdlWnd);
   /* 标题栏/任务栏图标（exe 里没有图标资源，用系统图标）。
-     图标消息是 Windows 专有的，留在这一层，见 src/platform/window.h 顶部说明。 */
-  if (g_appIcon != NULL) {
-    SendMessageW(g_sdlWnd, WM_SETICON, ICON_SMALL, (LPARAM)g_appIcon);
-    SendMessageW(g_sdlWnd, WM_SETICON, ICON_BIG, (LPARAM)g_appIcon);
-  }
+     设图标在接缝里：Windows 实现发的是 WM_SETICON，POSIX 实现能力位 0 直接空返。 */
+  if (g_appIcon != NULL) StWinSetIcon(g_sdlWnd, g_appIcon);
 }
 
 static void PlaceStatusWindow(void) {
@@ -506,70 +480,89 @@ static void ExitFullscreen(void) {
   g_fullscreen = 0;
 }
 
-/* ---------------- 托盘 ---------------- */
+/* ---------------- 托盘 ----------------
+   接口语义见 src/platform/window.h；Shell_NotifyIcon 那一套在 shell_win32.c。
+   本平台不支持时 StTrayCreate 返回 NULL，下面几个函数全都安静空转，
+   原因在启动与创建失败时各写过一次日志（不让每 5 秒刷一行）。 */
 static void TrayAdd(void) {
-  if (g_trayAdded || !g_bridge) return;
+  WCHAR tip[128];
+  char  tipu[256];
+  if (g_tray || !g_aux) return;
   if (!g_cfg.show_tray_icon) return;
-  memset(&g_nid, 0, sizeof(g_nid));
-  g_nid.cbSize = sizeof(g_nid);
-  g_nid.hWnd = g_bridge;
-  g_nid.uID = TRAY_UID;
-  g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-  g_nid.uCallbackMessage = WM_TRAY;
-  g_nid.hIcon = g_appIcon;
-  StringCchCopyW(g_nid.szTip, ARRAYSIZE(g_nid.szTip), L"屏幕使用时间管理");
-  if (Shell_NotifyIconW(NIM_ADD, &g_nid)) g_trayAdded = 1;
+  StringCchCopyW(tip, ARRAYSIZE(tip), L"屏幕使用时间管理");
+  WToUtf8(tip, tipu, (int)sizeof(tipu));
+  g_tray = StTrayCreate(g_aux, tipu, g_appIcon);
+  if (g_tray == NULL) LogEventW(L"托盘图标创建失败（系统拒给 / 托盘已满 / 探索者未运行）");
 }
 
 static void TrayRemove(void) {
-  if (!g_trayAdded) return;
-  Shell_NotifyIconW(NIM_DELETE, &g_nid);
-  g_trayAdded = 0;
+  if (!g_tray) return;
+  StTrayDestroy(g_tray);
+  g_tray = NULL;
 }
 
 static void TrayUpdateTip(void) {
   LONGLONG remain;
-  if (!g_trayAdded) return;
+  WCHAR tip[128];
+  char  tipu[256];
+  if (!g_tray) return;
   remain = g_sessionLenMs - g_usageMs;
   if (remain < 0) remain = 0;
   if (g_locked) {
-    StringCchCopyW(g_nid.szTip, ARRAYSIZE(g_nid.szTip), L"屏幕使用时间管理（锁屏休息中）");
+    StringCchCopyW(tip, ARRAYSIZE(tip), L"屏幕使用时间管理（锁屏休息中）");
   } else {
     LONGLONG rs = remain / 1000;
-    StringCchPrintfW(g_nid.szTip, ARRAYSIZE(g_nid.szTip),
+    StringCchPrintfW(tip, ARRAYSIZE(tip),
                      L"屏幕使用时间管理　剩余 %02lld:%02lld", (rs / 60) % 100, rs % 60);
   }
-  g_nid.uFlags = NIF_TIP;
-  Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+  WToUtf8(tip, tipu, (int)sizeof(tipu));
+  StTraySetTip(g_tray, tipu);
 }
 
 static void TrayBalloon(const WCHAR* text) {
-  if (!g_trayAdded) return;
-  g_nid.uFlags = NIF_INFO;
-  StringCchCopyW(g_nid.szInfoTitle, ARRAYSIZE(g_nid.szInfoTitle), L"屏幕使用时间管理");
-  StringCchCopyW(g_nid.szInfo, ARRAYSIZE(g_nid.szInfo), text);
-  g_nid.dwInfoFlags = NIIF_INFO;
-  Shell_NotifyIconW(NIM_MODIFY, &g_nid);
-  g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  char tu[256], uu[1024];
+  if (!g_tray) return;
+  WToUtf8(L"屏幕使用时间管理", tu, (int)sizeof(tu));
+  WToUtf8(text, uu, (int)sizeof(uu));
+  StTrayNotify(g_tray, tu, uu);
 }
 
 static void ShowTrayMenu(void) {
-  HMENU menu;
+  StMenu m;
   POINT pt;
-  if (!g_bridge) return;
-  menu = CreatePopupMenu();
-  if (!menu) return;
-  AppendMenuW(menu, MF_STRING, BTN_TRAY_SHOW, L"显示窗口");
-  AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-  AppendMenuW(menu, MF_STRING, BTN_REST,   L"立即休息");
-  AppendMenuW(menu, MF_STRING, BTN_RELOAD, L"重载配置");
-  AppendMenuW(menu, MF_STRING, BTN_PARENT, L"家长设置（需密码）");
-  GetCursorPos(&pt);
-  /* 托盘菜单：Windows 要求先给拥有菜单的窗口前台，否则点外面菜单不关。
-     托盘这一块（含桥窗口）仍是 Windows 专有，见 window.h 顶部说明。 */
-  StWinRaise(g_bridge);
-  TrackPopupMenuEx(menu, TPM_BOTTOMALIGN | TPM_LEFTALIGN, pt.x, pt.y, g_bridge, NULL);
-  DestroyMenu(menu);
+  int id;
+  if (!g_aux) return;
+  if (!StWinHasFeature(ST_WIN_FEAT_MENU)) return;   /* Linux 下菜单长在托盘里，见 P6 */
+  m = StMenuCreate();
+  if (!m) return;
+  StMenuAddItem(m, MENU_SHOW,   "显示窗口");
+  StMenuAddSeparator(m);
+  StMenuAddItem(m, MENU_REST,   "立即休息");
+  StMenuAddItem(m, MENU_RELOAD, "重载配置");
+  StMenuAddItem(m, MENU_PARENT, "家长设置（需密码）");
+  GetCursorPos(&pt);          /* 光标位置要等 P6（输入那一层）一起收进接缝 */
+  /* 菜单是阻塞的，直接返回选中的项 —— 所以上面那个 WM_COMMAND 派发器可以消失了 */
+  id = StMenuTrack(m, pt.x, pt.y, g_aux);
+  StMenuDestroy(m);
+  switch (id) {
+    case MENU_SHOW:   ShowFromTray(); break;
+    case MENU_REST:   DoRest(); break;
+    case MENU_RELOAD: DoReload(); break;
+    case MENU_PARENT: DoParent(); break;
+    default: break;                        /* -1/0 = 没选或关掉 */
+  }
+}
+
+/* 点标题栏的“×” = 隐藏到托盘，不是退出。
+   这一条是**跳平台的**：SDL 把窗口管理器的"请关这个窗口"翻成 SDL_QUIT，
+   AWTK 主循环遇到 SDL_QUIT 会先派发 EVT_REQUEST_QUIT_APP（main_loop_sdl.c：
+   只有 widget_dispatch 返回 RET_OK 才 main_loop_quit），监听者返回 RET_STOP 就拦下。
+   Windows 上还有子类化那一道（SdlProc 抓 WM_CLOSE / SC_CLOSE），两条都指向
+   HideToTray，不冲突；Linux/macOS 下则只靠这一条。 */
+static ret_t OnQuitRequest(void* ctx, event_t* e) {
+  (void)ctx; (void)e;
+  if (!g_locked) HideToTray(1);
+  return RET_STOP;
 }
 
 static void HideToTray(int balloon) {
@@ -2548,23 +2541,33 @@ int UiInit(void) {
   log_set_log_level(LOG_LEVEL_ERROR);
   window_manager_set_cursor(window_manager(), "cursor");
 
-  /* 图标：优先 exe 同级的 ScreenTime.ico，其次系统盾牌图标。
-     注意 LoadIcon 取系统图标时 hInstance 必须传 NULL，
-     传自己的模块句柄会拿到 NULL，托盘上就只剩一个白方块。 */
+  /* 图标：优先 exe 同级的 ScreenTime.ico，拿不到就退到系统盾牌（退到哪是接缝里的事；
+     POSIX 实现返回 NULL 并且能力位 0）。Windows 实现里 LoadIconW 取系统图标时
+     hInstance 必须传 NULL，传自己的模块句柄会拿到 NULL，托盘上就只剩一个白方块。 */
   {
     WCHAR ico[MAX_PATH];
+    char  icoU[512];
     StringCchCopyW(ico, MAX_PATH, g_baseDir);
     StringCchCatW(ico, MAX_PATH, L"\\ScreenTime.ico");
-    if (GetFileAttributesW(ico) != INVALID_FILE_ATTRIBUTES) {
-      g_appIcon = (HICON)LoadImageW(NULL, ico, IMAGE_ICON, 0, 0,
-                                    LR_LOADFROMFILE | LR_DEFAULTSIZE);
-    }
+    if (WToUtf8(ico, icoU, (int)sizeof(icoU))) g_appIcon = StWinIconLoad(icoU);
   }
-  if (g_appIcon == NULL) g_appIcon = LoadIconW(NULL, IDI_SHIELD);
-  if (g_appIcon == NULL) g_appIcon = LoadIconW(NULL, IDI_APPLICATION);
-  LogEventW(L"托盘/窗口图标：%s", g_appIcon ? L"已加载" : L"加载失败");
+  /* 启动时把窗口相关的能力位打一一行日志：Linux 上排查"为什么没托盘"
+     第一眼就得看见，不要去猜。 */
+  LogEventW(L"窗口能力：图标=%d 托盘=%d 置顶=%d 光标限制=%d 前台=%d 端点=%d 菜单=%d",
+            StWinHasFeature(ST_WIN_FEAT_ICON), StWinHasFeature(ST_WIN_FEAT_TRAY),
+            StWinHasFeature(ST_WIN_FEAT_TOPMOST), StWinHasFeature(ST_WIN_FEAT_CLIP),
+            StWinHasFeature(ST_WIN_FEAT_FOREGROUND), StWinHasFeature(ST_WIN_FEAT_AUX),
+            StWinHasFeature(ST_WIN_FEAT_MENU));
+  /* 同样内容再来一条 ASCII 的：CI 的 smoke 脚本只能 ASCII 比对应试（日志本体是
+     UTF-8 中文，跨终端比对老出问题），这一行就是"窗口接缝真的跑起来了"的钉。 */
+  LogEventW(L"window caps: icon=%d tray=%d topmost=%d clip=%d fg=%d aux=%d menu=%d",
+            StWinHasFeature(ST_WIN_FEAT_ICON), StWinHasFeature(ST_WIN_FEAT_TRAY),
+            StWinHasFeature(ST_WIN_FEAT_TOPMOST), StWinHasFeature(ST_WIN_FEAT_CLIP),
+            StWinHasFeature(ST_WIN_FEAT_FOREGROUND), StWinHasFeature(ST_WIN_FEAT_AUX),
+            StWinHasFeature(ST_WIN_FEAT_MENU));
+  LogEventW(L"托盘/窗口图标：%s", g_appIcon ? L"已加载" : L"没有");
 
-  BridgeCreate();
+  AuxCreate();
 
   g_win = window_create(NULL, 0, 0, 0, 0);
   if (g_win == NULL) {
@@ -2572,6 +2575,7 @@ int UiInit(void) {
     return 0;
   }
   window_manager_open_window(window_manager(), g_win);
+  widget_on(window_manager(), EVT_REQUEST_QUIT_APP, OnQuitRequest, NULL);
 
   HookSdlWindow();
   /* 先藏起来再做后面的布局：CBT 钩子只保证"创建时在屏幕外"，

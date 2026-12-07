@@ -67,7 +67,12 @@ if (TARGET st_platform)
 else()
   if (WIN32)
     target_sources(st_core_tests PRIVATE ${ST_ROOT}/src/platform/win32/platform_win32.c
-                   ${ST_ROOT}/src/platform/win32/window_win32.c)
+                   ${ST_ROOT}/src/platform/win32/window_win32.c
+                   ${ST_ROOT}/src/platform/win32/shell_win32.c)
+    # 接缝的 Win32 实现跟 app 一样按 UNICODE 编（IDC_ARROW/IDI_SHIELD 这类宏在
+    # 非 UNICODE 视图下是 char*，喂给 LoadCursorW/LoadIconW 编不过）。
+    target_compile_definitions(st_core_tests PRIVATE
+      UNICODE _UNICODE _WIN32_WINNT=0x0601 _WIN32_IE=0x0600)
     if (MSVC)
       target_link_libraries(st_core_tests bcrypt.lib shell32.lib ole32.lib)
     else()

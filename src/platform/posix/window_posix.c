@@ -6,6 +6,12 @@
  *     level —— 都得引入平台依赖，不能在接缝里糊一层 API 就当支持了。
  *   · 光标限制（锁屏用）：X11 有 XGrabPointer，Wayland 客户端**不能**限制指针。
  *   · 强行前台 + 键盘焦点：Wayland 刻意禁止抢焦点（焦点 stealing 是安全边界）。
+ *   · 托盘：Linux 桌面靠 StatusNotifierItem（D-Bus，KDE/GNOME 扩展），Wayland 本身
+ *     没托盘规范，macOS 是 NSStatusItem。接 D-Bus 是个单独的依赖，P6 统一讨论。
+ *   · 跨进程"再开一次就显示窗口"：Windows 靠窗口类别名 FindWindow + PostMessage，
+ *     POSIX 上没有对应物；真要做得换一个端点（本地 socket / D-Bus 方法）。
+ *   · 窗口图标：X11 靠 _NET_WM_ICON，Wayland xdg-toplevel 没图标概念（图标由
+ *     .desktop 文件匹配），所以没有统一语义。
  * 所以界面层必须先问 StWinHasFeature()，然后按能力降级 + 在日志里写清楚，
  * 而不是假设这些调用会成功。真正的实现见 docs/porting/plan.md 的 P4（含 Wayland
  * Tier A layer-shell / Tier B GNOME 锁屏回退的方案）。
@@ -42,5 +48,27 @@ int StWinSetInTaskbar(StWin w, int on) { (void)w; (void)on; return 0; }
 int StWinRaise(StWin w) { (void)w; return 0; }
 int StWinFocus(StWin w) { (void)w; return 0; }
 int StWinClipRect(const StWinRect *r) { (void)r; return 0; }
-int StWinPostUserMessage(StWin w, int messageId) { (void)w; (void)messageId; return 0; }
-StWin StWinFindByClass(const char *classUtf8) { (void)classUtf8; return 0; }
+
+/* 托盘 / 消息端点 / 菜单 / 图标：同样是诚实的不支持（见开头）。
+   返回 NULL/-1/0 会让界面层走降级分支，不会“看着有托盘其实点不动”。 */
+StAux StAuxCreate(const char *classUtf8, const char *titleUtf8, StAuxHandler fn, void *ctx)
+{ (void)classUtf8; (void)titleUtf8; (void)fn; (void)ctx; return NULL; }
+void StAuxDestroy(StAux aux) { (void)aux; }
+int StAuxSendToClass(const char *classUtf8, int what, int value)
+{ (void)classUtf8; (void)what; (void)value; return 0; }
+StTray StTrayCreate(StAux aux, const char *tipUtf8, StWinIcon icon)
+{ (void)aux; (void)tipUtf8; (void)icon; return NULL; }
+int StTraySetVisible(StTray t, int visible) { (void)t; (void)visible; return 0; }
+int StTraySetTip(StTray t, const char *tipUtf8) { (void)t; (void)tipUtf8; return 0; }
+int StTrayNotify(StTray t, const char *titleUtf8, const char *textUtf8)
+{ (void)t; (void)titleUtf8; (void)textUtf8; return 0; }
+void StTrayDestroy(StTray t) { (void)t; }
+StMenu StMenuCreate(void) { return NULL; }
+int StMenuAddItem(StMenu m, int id, const char *labelUtf8)
+{ (void)m; (void)id; (void)labelUtf8; return 0; }
+int StMenuAddSeparator(StMenu m) { (void)m; return 0; }
+int StMenuTrack(StMenu m, int x, int y, StAux owner) { (void)m; (void)x; (void)y; (void)owner; return -1; }
+void StMenuDestroy(StMenu m) { (void)m; }
+StWinIcon StWinIconLoad(const char *pathUtf8) { (void)pathUtf8; return NULL; }
+void StWinIconDestroy(StWinIcon ic) { (void)ic; }
+int StWinSetIcon(StWin w, StWinIcon ic) { (void)w; (void)ic; return 0; }
