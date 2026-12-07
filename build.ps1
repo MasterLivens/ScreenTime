@@ -5,6 +5,9 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -Out <path\to\ScreenTime.exe>
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -Backend soft -Out out\soft\ScreenTime.exe
 #       (soft = AWTK software renderer, runs on machines WITHOUT OpenGL; needs build_awtk.ps1 -Backend soft)
+#   -Preview -> UI preview shell (src\*.c minus main.c + tools\uipreview.c)
+#   -Legacy  -> skip CMake, drive gcc directly the old way (escape hatch; also used
+#               automatically when cmake is not on PATH, or when -Extra is passed)
 param(
     [string[]]$Extra = @(),
     [string]$Out = '',
@@ -13,7 +16,8 @@ param(
     [string]$Backend = 'gl',
     # UI preview shell: src/*.c minus main.c + tools\uipreview.c (no timers/hooks,
     # no single-instance mutex) so the UI can be screenshotted while ScreenTime.exe runs.
-    [switch]$Preview
+    [switch]$Preview,
+    [switch]$Legacy
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -36,12 +40,83 @@ if (-not (Test-Path $gcc)) {
 $sources = @(Get-ChildItem -Path (Join-Path $root 'src') -Filter '*.c' | ForEach-Object { $_.FullName })
 # src\core\*.c is the platform-free layer (unit-tested, no windows.h / awtk.h)
 $sources += @(Get-ChildItem -Path (Join-Path $root 'src\core') -Filter '*.c' | ForEach-Object { $_.FullName })
+
+# Output path (absolute, so the CMake copy step and gcc agree on it regardless of CWD).
+if ($Preview -and -not $Out) { $Out = Join-Path $root 'tools\uipreview.exe' }
+if (-not $Out) { $Out = Join-Path $root 'ScreenTime.exe' }
+$Out = [IO.Path]::GetFullPath($Out)
+
+# ---------------------------------------------------------------------------
+# Preferred path: CMake (porting P1). The AWTK flags come from
+# build\awtk-env\awtk_env.cmake, regenerated here by parsing the AWTK build's own
+# build.ninja -- so the CMake build can never drift from the awtk.dll it links to.
+# ---------------------------------------------------------------------------
+Write-AwtkCMakeExports -OutFile (Join-Path $root 'build\awtk-env\awtk_env.cmake') | Out-Null
+
+$cmake = $null
+if (-not $Legacy -and -not $Extra) {
+    $cm = Get-Command cmake -ErrorAction SilentlyContinue
+    if ($cm) { $cmake = $cm.Source }
+}
+
+function Invoke-CMakeScreenTimeBuild {
+    param([string]$Cmake, [string]$Target)
+
+    $gen = @()
+    if (Get-Command ninja -ErrorAction SilentlyContinue) { $gen = @('-G', 'Ninja') }
+    $buildDir = Join-Path $root ('build\cmake_' + $AwtkBackend)
+
+    # -O2 to match the legacy path (CMake Release defaults to -O3).
+    $cfgArgs = @(
+        '-S', $root, '-B', $buildDir,
+        "-DST_AWTK_BACKEND=$AwtkBackend",
+        '-DCMAKE_BUILD_TYPE=Release',
+        '-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG'
+    ) + $gen
+
+    if ($env:ST_DRYRUN) {
+        Write-Host ('cmake ' + ($cfgArgs -join ' '))
+        Write-Host ("cmake --build $buildDir --target $Target")
+        Write-Host "(then copy the produced $Target exe to $Out)"
+        exit 0
+    }
+
+    & $Cmake @cfgArgs
+    if ($LASTEXITCODE -ne 0) { throw "cmake configure failed (exit $LASTEXITCODE)" }
+    Write-Host "CMake build ($AwtkBackend backend, target $Target)..."
+    & $Cmake --build $buildDir --target $Target
+    if ($LASTEXITCODE -ne 0) { throw "cmake build failed (exit $LASTEXITCODE)" }
+
+    # Generators put the exe in different places (Ninja: build root, VS: <cfg>\),
+    # so locate it instead of hardcoding a path.
+    $produced = Get-ChildItem -Path $buildDir -Recurse -Filter "$Target.exe" |
+                Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $produced) { throw "built exe ($Target.exe) not found under $buildDir" }
+    if ($Out -ne $produced.FullName) {
+        $outDir = Split-Path -Parent $Out
+        if ($outDir -and -not (Test-Path -LiteralPath $outDir)) {
+            New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+        }
+        Copy-Item -LiteralPath $produced.FullName -Destination $Out -Force
+    }
+    Write-Host "Done: $Out  (from $($produced.FullName))"
+    Write-Host "Runtime needs awtk.dll and SDL2.dll next to the exe (see install.ps1)."
+}
+
+if ($cmake) {
+    $target = if ($Preview) { 'uipreview' } else { 'screentime' }
+    Invoke-CMakeScreenTimeBuild -Cmake $cmake -Target $target
+    exit 0
+}
+
+# ---------------------------------------------------------------------------
+# Legacy path: drive gcc directly. Kept as the fallback for machines without
+# CMake, and because -Extra passes raw gcc flags.
+# ---------------------------------------------------------------------------
 if ($Preview) {
     $sources = @($sources | Where-Object { (Split-Path -Leaf $_) -ne 'main.c' })
     $sources += (Join-Path $root 'tools\uipreview.c')
-    if (-not $Out) { $Out = Join-Path $root 'tools\uipreview.exe' }
 }
-if (-not $Out) { $Out = Join-Path $root 'ScreenTime.exe' }
 $outDir = Split-Path -Parent $Out
 if ($outDir -and -not (Test-Path $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
 

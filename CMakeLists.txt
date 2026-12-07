@@ -1,70 +1,171 @@
-# ScreenTime —— AWTK 版构建脚本（备选路径；日常请用 build.ps1，那是已验证的构建方式）
+# =============================================================================
+# ScreenTime — CMake build (P1: CMake is the primary build; build.ps1 is a
+# thin wrapper around it and keeps the old direct-gcc path behind -Legacy).
 #
-# 设计要点（参照 D:/Work/AWTK/awtk-master/examples/cmake_find_awtk）：
-#   * AWTK 在原地（D:/Work/AWTK/awtk-master）用 CMake 构建，本工作区不拷贝任何
-#     AWTK 头文件 / 库 / 资源，只通过 imported target 引用其源码目录与构建产物。
-#   * 编译宏必须与 awtk.dll 的编译宏完全一致，否则结构体布局不一致会导致运行时崩溃。
-#     下面的列表直接取自 build_mingw/build.ninja 中 awtk 目标的 DEFINES/INCLUDES。
-#   * 注意：build.ps1 与 awtk_env.ps1 里的列表必须和这里保持一致。
-
-cmake_minimum_required(VERSION 3.20)
+#   cmake -S . -B build/app_gl   -DST_AWTK_BACKEND=gl
+#   cmake --build build/app_gl
+#   ctest  --test-dir build/app_gl --output-on-failure
+#
+# What is where:
+#   st_core            src/core/*.c  -> static lib. NO windows.h, NO AWTK.
+#                      Builds on Windows / Linux / macOS (the P1 CI gate).
+#   st_core_tests      test/unit     -> the unit tests, run by ctest.
+#   screentime         the app (AWTK UI). Windows only until src/platform/
+#                      exists — see docs/porting/plan.md.
+#   screentime_launcher  launcher/launcher.c (no AWTK).
+#   uipreview          dev-only UI shell (build.ps1 -Preview).
+#
+# AWTK flags come from the generated build/awtk-env/awtk_env.cmake, which
+# awtk_env.ps1 writes by parsing the *chosen AWTK build's own build.ninja*.
+# That is deliberate: hand-maintaining a macro list is how ABI mismatches and
+# "it links but crashes at runtime" bugs get born.
+#
+# This file replaces the 1.1.0-era CMakeLists.txt, which was an "alternative path"
+# pointing at an out-of-tree AWTK (D:/Work/AWTK/awtk-master) with a hand-copied
+# macro list. Nothing in that file is lost: the app/awtk_probe targets live here,
+# and the probe can also be built with build_probe.ps1.
+# =============================================================================
+cmake_minimum_required(VERSION 3.16)
 project(ScreenTime C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-set(AWTK_ROOT  "D:/Work/AWTK/awtk-master" CACHE PATH "AWTK source tree")
-set(AWTK_BUILD "${AWTK_ROOT}/build_mingw" CACHE PATH "AWTK CMake build tree")
+set(ST_AWTK_BACKEND "gl" CACHE STRING "which AWTK build to link against: gl | soft")
+set_property(CACHE ST_AWTK_BACKEND PROPERTY STRINGS gl soft)
+option(ST_BUILD_TESTS   "build the src/core unit tests"            ON)
+option(ST_BUILD_APP     "build the ScreenTime app (Windows only)"  ${WIN32})
+option(ST_BUILD_PREVIEW "build the UI preview shell (dev tool)"    ${WIN32})
 
-if(NOT EXISTS "${AWTK_BUILD}/libawtk.dll.a")
-  message(FATAL_ERROR "AWTK 构建产物不存在：${AWTK_BUILD}/libawtk.dll.a（请先构建 AWTK）")
+# ---------------------------------------------------------------------------
+# common compile settings
+# ---------------------------------------------------------------------------
+if (MSVC)
+  add_compile_options(/W4 /utf-8)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+else()
+  add_compile_options(-Wall -Wextra -finput-charset=UTF-8 -fexec-charset=UTF-8)
 endif()
 
 # ---------------------------------------------------------------------------
-# awtk::awtk —— 指向 AWTK 构建树的 imported target（无文件拷贝）
+# st_core: the platform-free layer (timing policy, lock penalties, model-list
+# parsing, design tokens). This is the part that must keep compiling on every
+# OS; if a windows.h sneaks in here, this target stops building.
 # ---------------------------------------------------------------------------
-add_library(awtk::awtk SHARED IMPORTED)
-set_target_properties(awtk::awtk PROPERTIES
-  IMPORTED_IMPLIB   "${AWTK_BUILD}/libawtk.dll.a"
-  IMPORTED_LOCATION "${AWTK_BUILD}/awtk.dll"
-  INTERFACE_INCLUDE_DIRECTORIES
-    "${AWTK_ROOT};${AWTK_ROOT}/src;${AWTK_ROOT}/src/ext_widgets;${AWTK_ROOT}/src/custom_widgets;${AWTK_ROOT}/3rd;${AWTK_ROOT}/3rd/SDL/include;${AWTK_ROOT}/3rd/glad;${AWTK_ROOT}/3rd/nanovg_plus;${AWTK_ROOT}/3rd/nanovg_plus/base;${AWTK_ROOT}/3rd/nanovg_plus/gl;${AWTK_ROOT}/3rd/SheenBidi-3.0.0/Headers;${AWTK_ROOT}/3rd/mbedtls/include;${AWTK_ROOT}/3rd/gpinyin/include;${AWTK_ROOT}/3rd/libunibreak;${AWTK_ROOT}/3rd/svgtiny/include;${AWTK_ROOT}/res;${AWTK_BUILD}/third_party/SDL2/include"
-  INTERFACE_COMPILE_DEFINITIONS
-    "ENABLE_CURSOR=1;HAS_GET_TIME_US64;HAS_STDIO;HAS_STD_MALLOC;HAVE_STDIO_H;NVGP_GL3;SB_CONFIG_EXPERIMENTAL_TEXT_API=1;STBTT_STATIC;STB_IMAGE_STATIC;TK_MAX_MEM_BLOCK_NR=3;WITH_ANTIALIAS;WITH_ASSET_LOADER;WITH_ASSET_LOADER_ZIP;WITH_BIDI_SHEEN=1;WITH_DATA_READER_WRITER=1;WITH_DESKTOP_STYLE;WITH_EVENT_RECORDER_PLAYER=1;WITH_FS_RES;WITH_GPU;WITH_GPU_GL;WITH_GPU_GL3;WITH_IME_PINYIN;WITH_MAIN_LOOP_CONSOLE=1;WITH_MBEDTLS=1;WITH_NANOVG_GPU;WITH_NANOVG_PLUS_GPU;WITH_OPENGL_HW_ANTIALIAS;WITH_RES_TOOLS;WITH_SDL;WITH_STB_FONT;WITH_STB_IMAGE;WITH_TEXT_BIDI=1;WITH_UNICODE_BREAK;WITH_VGCANVAS;WITH_VGCANVAS_LCD"
+add_library(st_core STATIC
+  src/core/session.c
+  src/core/policy.c
+  src/core/model_list.c
+  src/core/tokens.c
 )
-
-# AWTK 运行时资源根目录（res/assets/default/raw/...），同样不拷贝
-set(AWTK_RES_ROOT "${AWTK_ROOT}/res" CACHE PATH "AWTK runtime assets root")
-
-set(WIN_LIBS kernel32 user32 gdi32 winspool shell32 ole32 oleaut32 uuid comdlg32 advapi32)
-
-# ---------------------------------------------------------------------------
-# 1) AWTK 冒烟测试程序（控制台，便于打印诊断信息）
-# ---------------------------------------------------------------------------
-add_executable(awtk_probe tools/awtk_probe.c)
-target_link_libraries(awtk_probe PRIVATE awtk::awtk ${WIN_LIBS})
-target_compile_definitions(awtk_probe PRIVATE
-  AWTK_RES_ROOT="${AWTK_RES_ROOT}" AWTK_ROOT="${AWTK_ROOT}")
-target_link_options(awtk_probe PRIVATE -static)
-
-# ---------------------------------------------------------------------------
-# 2) ScreenTime 主程序
-# ---------------------------------------------------------------------------
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui_awtk.c")
-  add_executable(ScreenTime WIN32
-    src/main.c
-    src/config.c
-    src/passwd.c
-    src/capture.c
-    src/vision.c
-    src/hooks.c
-    src/logger.c
-    src/util.c
-    src/ui_awtk.c
-  )
-  target_link_libraries(ScreenTime PRIVATE awtk::awtk ${WIN_LIBS} gdiplus winhttp bcrypt)
-  target_compile_definitions(ScreenTime PRIVATE
-    UNICODE _UNICODE _WIN32_WINNT=0x0601 _WIN32_IE=0x0600
-    AWTK_RES_ROOT="${AWTK_RES_ROOT}" AWTK_ROOT="${AWTK_ROOT}")
-  target_link_options(ScreenTime PRIVATE -static -mwindows)
+target_include_directories(st_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if (NOT MSVC)
+  target_link_libraries(st_core m)   # tokens.c uses pow() for WCAG contrast
 endif()
+
+# ---------------------------------------------------------------------------
+# unit tests
+# ---------------------------------------------------------------------------
+if (ST_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(test/unit)
+endif()
+
+# ---------------------------------------------------------------------------
+# the application (Windows only for now)
+# ---------------------------------------------------------------------------
+if (ST_BUILD_APP AND NOT WIN32)
+  message(WARNING
+    "ST_BUILD_APP is only supported on Windows right now: src/*.c still calls "
+    "Win32 directly (444 references per tools/win32_ratchet.ps1). Skipping the app target. "
+    "See docs/porting/plan.md for the platform layer plan.")
+  set(ST_BUILD_APP OFF)
+endif()
+
+function(st_configure_app_targets)
+  # --- AWTK flags, generated by awtk_env.ps1 -------------------------------
+  set(_env "${CMAKE_CURRENT_SOURCE_DIR}/build/awtk-env/awtk_env.cmake")
+  if (NOT EXISTS "${_env}")
+    message(FATAL_ERROR
+      "AWTK config not generated yet (${_env}). Run .\\build_awtk.ps1 -Backend ${ST_AWTK_BACKEND} "
+      "then .\\build.ps1 (build.ps1 writes that file by parsing the AWTK build's build.ninja).")
+  endif()
+  include("${_env}")
+
+  if (NOT AWTK_BACKEND STREQUAL ST_AWTK_BACKEND)
+    message(FATAL_ERROR
+      "build/awtk-env was generated for backend '${AWTK_BACKEND}' but ST_AWTK_BACKEND=${ST_AWTK_BACKEND}. "
+      "Re-run build.ps1 -Backend ${ST_AWTK_BACKEND}.")
+  endif()
+
+  set(_resRoot "${AWTK_RES}")
+  set(_appDefs
+    UNICODE _UNICODE
+    _WIN32_WINNT=0x0601 _WIN32_IE=0x0600
+    "AWTK_RES_ROOT=\"${_resRoot}\""
+    ${AWTK_COMPILE_DEFS})
+
+  set(_appLibs
+    st_core
+    "${AWTK_IMPORT_LIB}"
+    gdiplus winhttp bcrypt pdh ole32
+    ${AWTK_SYSTEM_LIBS})
+
+  file(GLOB _appSources ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+
+  add_executable(screentime WIN32 ${_appSources})
+  target_include_directories(screentime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${AWTK_INCLUDE_DIRS})
+  target_compile_definitions(screentime PRIVATE ${_appDefs})
+  target_link_libraries(screentime PRIVATE ${_appLibs})
+  if (MINGW)
+    # Same as the legacy path: static MinGW runtime, awtk.dll stays dynamic.
+    target_link_options(screentime PRIVATE -static)
+  endif()
+
+  # --- AWTK smoke probe (dev tool; kept from the old hand-written CMakeLists) --
+  # build_probe.ps1 builds the same thing with direct gcc.
+  if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/awtk_probe.c)
+    add_executable(awtk_probe ${CMAKE_CURRENT_SOURCE_DIR}/tools/awtk_probe.c)
+    target_include_directories(awtk_probe PRIVATE ${AWTK_INCLUDE_DIRS})
+    target_compile_definitions(awtk_probe PRIVATE
+      "AWTK_RES_ROOT=\"${_resRoot}\"" "AWTK_ROOT=\"${AWTK_ROOT}\"" ${AWTK_COMPILE_DEFS})
+    target_link_libraries(awtk_probe PRIVATE "${AWTK_IMPORT_LIB}" ${AWTK_SYSTEM_LIBS})
+    if (MINGW)
+      target_link_options(awtk_probe PRIVATE -static)
+    endif()
+  endif()
+
+  # --- UI preview shell (dev tool: no timers / hooks / single instance) ----
+  if (ST_BUILD_PREVIEW)
+    set(_previewSources ${_appSources})
+    list(REMOVE_ITEM _previewSources ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c)
+    add_executable(uipreview WIN32
+      ${_previewSources}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tools/uipreview.c)
+    target_include_directories(uipreview PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${AWTK_INCLUDE_DIRS})
+    target_compile_definitions(uipreview PRIVATE ST_UI_PREVIEW ${_appDefs})
+    target_link_libraries(uipreview PRIVATE ${_appLibs})
+    if (MINGW)
+      target_link_options(uipreview PRIVATE -static)
+    endif()
+  endif()
+endfunction()
+
+# ---------------------------------------------------------------------------
+# launcher: probes OpenGL then starts gl\ScreenTime.exe or soft\ScreenTime.exe
+# ---------------------------------------------------------------------------
+function(st_configure_launcher)
+  add_executable(screentime_launcher WIN32 ${CMAKE_CURRENT_SOURCE_DIR}/launcher/launcher.c)
+  target_link_libraries(screentime_launcher PRIVATE opengl32 user32 shell32)
+  if (MINGW)
+    # launcher.c uses wWinMain, so MinGW needs -municode (see build_launcher.ps1).
+    target_link_options(screentime_launcher PRIVATE -mwindows -municode -static)
+  endif()
+endfunction()
+
+if (ST_BUILD_APP)
+  st_configure_app_targets()
+  st_configure_launcher()
+endif()
+
+message(STATUS "ScreenTime: st_core=ON tests=${ST_BUILD_TESTS} app=${ST_BUILD_APP} preview=${ST_BUILD_PREVIEW} awtk_backend=${ST_AWTK_BACKEND}")

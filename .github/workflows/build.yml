@@ -202,6 +202,22 @@ jobs:
           ./build.ps1 -Backend soft -Out out/soft/ScreenTime.exe
           ./build_launcher.ps1
 
+      - name: Assert build.ps1 really used CMake (P1 gate)
+        shell: pwsh
+        run: |
+          # build.ps1 falls back to the legacy gcc path when cmake is missing, which would
+          # silently stop covering the CMake build. libst_core.a is only produced by CMake
+          # (the legacy path compiles src\core\*.c straight into the exe), so its presence
+          # proves the CMake path ran for both backends.
+          foreach ($b in 'gl','soft') {
+            $lib = "build/cmake_$b/libst_core.a"
+            if (-not (Test-Path $lib)) {
+              Write-Host "##[error]missing $lib -- build.ps1 did not use CMake for the $b backend"
+              exit 1
+            }
+            Write-Host "OK: $lib"
+          }
+
       - name: Smoke test (best effort; runner has no interactive desktop)
         continue-on-error: true
         shell: pwsh

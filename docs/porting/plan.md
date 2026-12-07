@@ -1,6 +1,7 @@
 # ScreenTime 跨平台移植计划（Windows / Linux / macOS）
 
-状态：**P0 已做完**（`src/core/` 拆出来了，三平台单测 + Win32 棘轮进了 CI）。P1 往下没动。
+状态：**P0、P1 已做完**（`src/core/` 拆出来了，三平台单测 + Win32 棘轮进了 CI；根 `CMakeLists.txt` 已是主构建，
+`build.ps1` 退化成包装脚本）。下一个建议是 P3（加解密），因为 `config.dat` 兼容性是最危险的坑。
 写这份文档的原因：`README.md §10` 那张表说明"Linux 编不过"不是缺 CI，是**没有平台抽象层**
 （`src/` 里 444 处 Win32 引用（棘轮口径，注释剔掉后数）、链接 10 个 Windows 库、零 `#ifdef` 边界）。
 这份文档把它拆成可以一步一步做、每一步 CI 都能守住的状态。
@@ -116,7 +117,7 @@ extern const StPlatform* P;    /* 启动时按平台绑定 */
 | 阶段 | 做什么 | CI 门（新增/改动） | 预期 |
 | --- | --- | --- | --- |
 | **P0** ✅已做完 | 把 `session/policy/model_list/tokens` 从 `main.c`/`ui_awtk.c`/`models.c` 里抽到 `src/core/`（只搬纯逻辑，不改行为） | 已新增 `core-tests` job：`test/unit/CMakeLists.txt` + `ctest` 在 ubuntu/macos/windows 都跑；已新增 `tools/win32_ratchet.ps1`（基线 444，只准降）；core 纯净度也被检查（core 里出 windows.h/AWTK/WinMain 就失败） | 已达成：130 项断言三平台绿，UI 行为不变（预览壳重拍图对比过） |
-| **P1** | 构建改成 CMake 为主（`CMakeLists.txt` 已有雏形），`build.ps1` 退化成包装脚本；core 先出 `libst_core.a` | 三平台 `cmake --build` 出 `libst_core.a` / `st_core.lib` | Linux/macOS 至少能编 core |
+| **P1** ✅已做完 | 构建改成 CMake 为主（根 `CMakeLists.txt`），`build.ps1` 退化成包装脚本；core 先出 `libst_core.a` | 已做：`st_core` 静态库三平台都能编；`ctest` 在 `build/cmake_*` 里直接跑；app job 现在走的就是 CMake（CI 里 cmake+ninja 从 MSYS2 装）；Linux/macOS 上 app 目标自动关掉并打印原因 | 已达成：Windows 上 `libst_core.a` + `screentime.exe` + `uipreview.exe` + `screentime_launcher.exe` 全出，旧 `-Legacy` 路保留 |
 | **P2** | `platform/common` + `platform/posix`：路径、单调时钟、线程、flock 单实例 | `test/unit` 加路径/时间/文件往返 | 同上 |
 | **P3** | 加解密与 HTTP 换 mbedtls/curl，CNG/WinHTTP 移到 `platform/win32/` | **跨平台加解密往返测试**（Windows 加密的 config.dat 能在 Linux 解开） | config 兼容性有保证 |
 | **P4** | UI 层去 Win32：窗口位置/置顶/托盘/最小化全走 `platform.h` | ubuntu 上编 `st_ui`（AWTK 已能编）；UI 快照回归（见下） | Linux 出现窗口 |
@@ -165,6 +166,32 @@ powershell -NoProfile -File tools\win32_ratchet.ps1 -Update   # 真少了才收�
    不清）。两者行为等价（“空闲暂停中”不可能同时发生 `SessionReset`），但结构体清干净更安全。
 2. `model_list.c` 把转义修对了（`\"` 还原成 `"`）；旧 `CollectIds` 会把转义字符丢掉。真实模型 id
    不含转义，所以现网行为不变。
+
+---
+
+## 3.5 P1 交付清单（已做完的）
+
+| 文件 | 内容 | 备注 |
+| --- | --- | --- |
+| `CMakeLists.txt` | 主构建：`st_core`（静态库）/ `st_core_tests` / `screentime` / `uipreview` / `screentime_launcher` | `-DST_AWTK_BACKEND=gl\|soft` 选 AWTK；非 Windows 上 app 目标自动 OFF 并打印原因 |
+| `awtk_env.ps1` 里的 `Write-AwtkCMakeExports` | 从 AWTK 自己 `build.ninja` 解析开关，写成 `build/awtk-env/awtk_env.cmake` | **开关的唯一出处仍是 build.ninja**，CMake 不携带另一套手拄宏 |
+| `awtk_env.ps1` 里的 `Get-CleanFlagValue` | 剔掉 ninja 的引号转义 | 不剔就会出 `-D"X=1\"` 这种毒开关 |
+| `build.ps1` | 默认调 CMake；`-Legacy`（或没装 cmake / 传了 `-Extra`）走旧的直接 gcc 路 | `-Out` / `-Backend` / `-Preview` / `ST_DRYRUN` 语义不变 |
+| `test/unit/CMakeLists.txt` | 既能 `cmake -S test/unit` 单跑（CI core-tests job），也能被根工程 `add_subdirectory` | 根工程里直接用 `st_core` 目标，不重编源文件 |
+
+验证过的：
+
+- `cmake --build build/app_gl` → `libst_core.a`（4 个 obj 齐）、`screentime.exe`、`uipreview.exe`、
+  `screentime_launcher.exe`；`ctest --test-dir build/app_gl` 130 项断言全绿。
+- CMake 出的 `uipreview.exe` 重拍 `status/settings/lock` 三页，与旧 gcc 构建像素级一致（布局/焦点环都在原位）。
+- `build.ps1 -Legacy -Preview` 仍可用（回退路没堆坏）。
+- `build.ps1 -Backend soft` 走 CMake 也通。
+
+两个坑写进 README §2.4（ninja 引号转义 / CMake 列表单行写法），因为两者都是“configure 能过、
+编译才爆”的类型，下次再造轮子时先看那里。
+
+**没做（推到 P2/P3）**：`st_core` 当前只有 4 个文件；`src/*.c` 里的 Win32代码仍直接链 `winhttp`/
+`bcrypt`，所以 Linux/macOS 上没有 app 产物——这就是接下来 P2→P3 要拆的东西。
 
 ---
 
@@ -264,9 +291,11 @@ portal 能部分绕，但代价是把锁屏强度降成"用户每次同意"。�
 
 ## 6. 下一步（建议顺序）
 
-1. **P1**：CMake 为主，先出 `libst_core.a`（三平台）——改动小、风险低，后面每个包都依赖它。
-2. **P3 提前**（它最危险）：mbedtls 换 CNG + libcurl 换 WinHTTP，第一件事是
+1. ~~**P1**：CMake 为主，先出 `libst_core.a`（三平台）~~ ✅ 已做完（见 §3.5）。
+2. **下一步：P3 提前**（它最危险）：mbedtls 换 CNG + libcurl 换 WinHTTP，第一件事是
    "Windows 加密的 config.dat 能在 Linux 解开" 的往返测试（参数不一致会丢家长密码）。
+   开头先把 `config.dat` 的 AES-CBC/PBKDF2 参数固定成一个测试向量（写个工具从现有
+   `config.dat` 抽一份存进 `test/fixtures/`），再动代码。
 3. **P2 → P4 → P5**：路径/线程 → UI 去 Win32 → 截图；然后 **P6** 锁屏（X11 先，Wayland 紧跟着）。
 4. **P8** 打包（deb/AppImage）：P4 完成就能出"只有计时+提醒"的 deb，先给自己用。
 

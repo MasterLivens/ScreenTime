@@ -145,17 +145,46 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1                 
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Backend soft -Out out\soft\ScreenTime.exe
 ```
 
-`build.ps1` 会 dot-source `awtk_env.ps1`：它按 `$env:AWTK_BACKEND`（`gl` 默认 / `soft`）选
-`out\awtk_gl` 或 `out\awtk_soft`，并**从该构建的 `build.ninja` 解析**头文件目录与 `-D` 宏，
-所以编译宏永远和对应 `awtk.dll` 的 ABI 一致（不再手工维护宏列表），然后用 gcc 编译 `src\*.c`。
+`build.ps1` 现在**默认走 CMake**（根 `CMakeLists.txt`）：先 dot-source `awtk_env.ps1`，按 `$env:AWTK_BACKEND`
+（`gl` 默认 / `soft`）选 `out\awtk_gl` 或 `out\awtk_soft`，**从该 AWTK 构建自己的 `build.ninja` 解析**头文件
+目录与 `-D` 宏，写成 `build\awtk-env\awtk_env.cmake`，再让 CMake 去配/建。宏列表不手工维护，所以编译宏
+永远和对应 `awtk.dll` 的 ABI 一致。
+
+```powershell
+cmake -S . -B build\app_gl -G Ninja -DST_AWTK_BACKEND=gl     # 或 -DST_AWTK_BACKEND=soft
+cmake --build build\app_gl
+ctest --test-dir build\app_gl --output-on-failure             # 只跑 src\core 单测
+```
+
+目标（target）分工：
+
+| target | 内容 | 平台 |
+| --- | --- | --- |
+| `st_core` | `src\core\*.c` → 静态库（计时/惩罚/模型 JSON/颜色令牌） | **Win / Linux / macOS 都要能编**（不碰 `windows.h`、不碰 AWTK） |
+| `st_core_tests` | `test\unit`，`ctest` 跑 | 三平台 |
+| `screentime` | 主程序（AWTK UI） | 目前仅 Windows（`src\*.c` 里还有 444 处 Win32 引用，见 §10 棘轮） |
+| `screentime_launcher` | GL/soft 探测启动器 | Windows |
+| `uipreview` | 界面预览壳（`build.ps1 -Preview`） | Windows |
+
+在 Linux/macOS 上 `cmake -S . -B build/x` 只会建 `st_core` + 单测（app 目标自动关掉并打印原因），
+这正是移植计划里 P1 的 CI 门禁。
 
 编译宏里包含 `-DAWTK_RES_ROOT="<仓库>/third_party/awtk/res"`（正斜杠）；程序启动时优先用
 **exe 同级目录** 的 `res\assets\default\raw\styles\default.bin`，找不到才回退到这条开发路径。
 
-调试版（把密码校验的中间量写进日志，排查用，平时不要开）：
+**旧的直接调 gcc 的路子还在**，加 `-Legacy` 就走它；没装 CMake 的机器上 `build.ps1` 会自动回退。
+`-Extra`（往 gcc 塞任意开关，例如 `-DST_PWDEBUG`）只在这条路上有效，所以带 `-Extra` 时也会自动走旧路：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Extra '-DST_PWDEBUG'
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Legacy -Backend soft -Out out\soft\ScreenTime.exe
+```
+
+看 `build.ps1` 到底下了什么命令（不真编）：
+
+```powershell
+ST_DRYRUN=1 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1          # CMake 路
+ST_DRYRUN=1 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Legacy  # gcc 路（打印完整开关）
 ```
 
 只看界面（不装钩子、不截图、不计时、不锁热键，可以和正在运行的 `ScreenTime.exe` 同时开）：
@@ -175,6 +204,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Preview   # 产
 > .\ScreenTime.exe
 > ```
 > 安装后的版本把这两个 DLL 复制到 exe 旁边，就不需要改 PATH。
+
+### 2.4 把 AWTK 开关喂给 CMake 时踩过的两个坑（别再踩）
+
+1. **`build.ninja` 里的 `-D` 值是 ninja 转义过的**。写 `build.ninja` 时宏值带引号会被存成
+   `... TEXT_API=1"` 这种带反斜杠引号的形式。直接搬到 CMake 变量里，就会变成
+   `-D"SB_CONFIG_EXPERIMENTAL_TEXT_API=1\"`，gcc 直接报错。`awtk_env.ps1` 里的
+   `Get-CleanFlagValue` 负责把 ninja 引号转义剔掉。
+2. **CMake 列表不能写成 `set(X "a";"b")`**。CMake 会报 `Argument not separated from preceding token
+   by whitespace`，然后把引号**字面保留**到元素里，递给编译器的是 `-I"C:/x"`（同样是
+   `no input files` / `No such file or directory`）。所以 `QuoteList` 吐出的是一行一个带引号元素：
+   ```cmake
+   set(AWTK_INCLUDE_DIRS
+     "D:/.../awtk/src"
+     "D:/.../awtk/3rd/SDL/include"
+   )
+   ```
+
+两个坑的同一个现象：**configure 能过，编译（或链接）阶段才爆**，而且看上去像是“没输入文件”。
 
 ## 3. 安装 / 卸载
 
@@ -729,7 +776,7 @@ git add -A; git commit -m "..."  # 提交
 |---|---|---|
 | `core-tests` | **ubuntu / macos / windows 三平台矩阵** | 不拉子模块：用 `test/unit/CMakeLists.txt` 编 `src\core\` 的单元测试并 `ctest` 跑 → 再跑 `tools\win32_ratchet.ps1`（Win32 引用数只准降不准升，`src\core\` 被 windows.h/AWTK 污染也直接失败） |
 | `awtk` | **ubuntu / macos / windows 三平台矩阵** | 拉子模块 → `build_awtk.ps1 -Backend soft` 编出 AWTK（AGGE 软件渲染，不依赖显卡）→ 上传 `awtk.dll` / `libawtk.so` / `libawtk.dylib` |
-| `app-windows` | windows-latest（MSYS2 mingw64） | 编 GL + 软渲染两套 AWTK → 编两套程序 + 启动器 → 冒烟测试（容错）→ 上传产物 |
+| `app-windows` | windows-latest（MSYS2 mingw64） | 编 GL + 软渲染两套 AWTK → `build.ps1`（**走 CMake**）编两套程序 + 启动器 → 断言 `build/cmake_gl|soft/libst_core.a` 存在（证明真用了 CMake，没静默回退到旧 gcc 路，P1 门）→ 冒烟测试（软渲染版）→ 上传产物 |
 
 ### 10.0 先说单元测试（P0已做完）
 
