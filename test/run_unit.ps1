@@ -40,7 +40,7 @@ $sources = @(
     'test/unit/crypto_test.c',
     'test/unit/blob_test.c',
     'test/unit/http_test.c',
-    'test/unit/platform_test.c window_test.c'
+    'test/unit/platform_test.c test/unit/window_test.c'
 )
 
 New-Item -ItemType Directory -Force -Path 'out/unit' | Out-Null

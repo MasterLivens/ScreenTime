@@ -1,12 +1,14 @@
 # ScreenTime 跨平台移植计划（Windows / Linux / macOS）
 
-状态：**P0、P1、P3（加解密）已做完，P2 做了一半**（`src/core/` 拆出来了，三平台单测 + Win32 棘轮进了 CI；根
-`CMakeLists.txt` 已是主构建，`build.ps1` 退化成包装脚本；`config.dat` 的加解密换成了 `src/core/crypto.c`
-+ `src/core/blob.c` 的可移植实现，和 CNG 字节级对过；`src/platform/` 平台层已立起来，时钟/随机数/路径/
-文件/线程/单实例都走它了）。剩下的：P2c（`config.c`/`logger.c`/`util.c` 的文件 IO）、P3b（WinHTTP →
-可移植 HTTPS），然后 P4/P5/P6。
+状态：**P0、P1、P3（加解密）、P3b（HTTP/HTTPS 一套）、P2c 大部分已做完；P4 开了第一刀**
+（`src/core/` 拆出来了，三平台单测 + Win32 棘轮进了 CI；根 `CMakeLists.txt` 已是主构建；
+`config.dat` 的加解密换成了 `src/core/crypto.c` + `src/core/blob.c`，和 CNG 字节级对过；
+`src/platform/` 平台层已立起来，时钟/随机数/路径/文件（含隐藏属性）/线程/单实例/日志都走它；
+出网只剩一套 socket+mbedTLS 实现，`src/` 里 WinHTTP 归零；窗口几何/置顶/前台/光标限制进了
+`src/platform/window.h`）。剩下的：P2 尾巴（`util.c` 少量 Win32、注册表自启）、P4 尾巴（托盘 /
+窗口过程子类化 / CBT 钩子）、然后 P5（截图）/P6（输入·锁屏·Wayland）/P7（媒体）/P8（打包）。
 写这份文档的原因：`README.md §10` 那张表说明"Linux 编不过"不是缺 CI，是**没有平台抽象层**
-（`src/` 里 406 处 Win32 引用（棘轮口径，注释剔掉后数，`src/platform/` 不计入）、链接 10 个 Windows 库、原来零 `#ifdef` 边界）。
+（`src/` 里原本 444 处 Win32 引用，棘轮口径现在降到 **267**；`src/platform/` 是接缝本身，不计入总数但单独报数）。
 这份文档把它拆成可以一步一步做、每一步 CI 都能守住的状态。
 
 已定的三件事（产品侧决策，2026-12-07）：
@@ -125,7 +127,7 @@ extern const StPlatform* P;    /* 启动时按平台绑定 */
 | **P2** | `platform/common` + `platform/posix`：路径、单调时钟、线程、flock 单实例 | `test/unit` 加路径/时间/文件往返 | 同上 |
 | **P3** ✅已做完（加解密部分） | config.dat / 家长密码的加解密换成可移植实现（`src/core/crypto.c` + `src/core/blob.c`），CNG 只留 `BCryptGenRandom` | 已做：单测（标准向量 + Python 金样，三平台跑）；`test/run_cfgcompat.ps1` 和 CNG 字节级一致 + 双向互解 + 解真实 `config.dat`；`test/run_cfg_roundtrip.ps1` 走产品真路径；这三条都进了 app(windows) job | 已达成：189 项断言绿，Win32 引用 444→421 |
 | **P3b**（剩下） | HTTP：WinHTTP 换成可移植 HTTPS（AWTK 的 `3rd/mbedtls` 或 libcurl），放 `platform/` | 假服务器（本地 http + 自签 https）跑通 `/models` 与识别请求 | 网络层可移植 |
-| **P4** | UI 层去 Win32：窗口位置/置顶/托盘/最小化全走 `platform.h` | ubuntu 上编 `st_ui`（AWTK 已能编）；UI 快照回归（见下） | Linux 出现窗口 |
+| **P4** 🟡第一刀已做完 | UI 层去 Win32：窗口几何/置顶/最小化/前台/光标限制/工作区走 `src/platform/window.h` | 已做：`test/unit/window_test.c`（Windows 上真建探针窗口验语义，POSIX 半边同一份测试证明能编能返回 0），已编进 `ctest`（517 项）；P4 组 53→18；**还欠**：ubuntu 上编 `st_ui`、UI 快照回归（见下）、托盘/子类化没抽象（见 §8） | Linux 出现窗口（能力不足的地方降级并写日志，不装支持） |
 | **P5** | 截图 + 视觉接口 | `test/integration`：抓一张屏、断言尺寸非零、PNG 能被解码 | 截图链路可用 |
 | **P6** | 输入监听 + 空闲 + 锁屏：X11（`XGrabKeyboard` + override-redirect 全屏窗）→ Wayland（layer-shell 独占键盘）→ 见 §4 | `test/integration --locked`：在 headless Weston/Cage 里跑锁屏客户端，断言锁屏层存在、按键被吞、超时自动解锁 | 完整功能（含 Wayland） |
 | **P7** | 媒体检测（PulseAudio/CoreAudio） | 单测只测判定逻辑（注入假数据） | 完整功能 |
@@ -383,8 +385,10 @@ portal 能部分绕，但代价是把锁屏强度降成"用户每次同意"。�
 2. ~~**P3 提前**（它最危险）：换掉 CNG，先写往返测试~~ ✅ 加解密已做完（见 §3.6）。
    没拿真实 `config.dat` 做金样（里面是用户数据，不能进仓库），而是用 `tools/goldencfg.py`
    独立实现生成金样 + `cfgcompat` 直接对 CNG 和真文件跑一次，两个方向都钉住了。
-3. **下一步：P2c**（`config.c`/`logger.c` 文件 IO + `Config*` 路径改 UTF-8 `char*`）→ **P3b**（WinHTTP →
-   可移植 HTTPS，79 处）→ **P4**（窗口/托盘/置顶）→ **P5**（截图）→ **P6**（输入/锁屏，见 §4）。
+3. ~~**下一步：P2c** → **P3b** → **P4**（窗口/置顶）~~ ✅ P2c 的 logger 和 `config.c` 都过了平台层，
+   P3b 做完整套出网（棘轮里 http 79→0），P4 第一刀把窗口几何/置顶/前台/光标限制/工作区收进
+   `src/platform/window.h`（P4 组 53→18）。**剩下的顺序：P4 尾巴（托盘 + 窗口过程子类化，见 §8）
+   → P5（截图）→ P6（输入/锁屏，见 §4）**（见 §8）。
 4. **P6** 锁屏（X11 先，Wayland 紧跟着），**P7** 媒体，**P8** 打包（deb/AppImage）：P4 完成就能出“只有计时+提醒”的 deb，先给自己用。
 5. 容器加 MAC（HMAC-SHA256，`ST_BLOB_VER=2`，仍读 v1）—— 顺手在 P4 前后做都行，但一定要先定
    “v1 继续可读”这个约束再动。
@@ -455,3 +459,22 @@ portal 能部分绕，但代价是把锁屏强度降成"用户每次同意"。�
 4. `NormalizePath` 边读边写会把 `/` 吃掉（`http://h` + `/v2/x` → `http://hv2/x`）；先记段再重铺。
 
 顺带一提：产品默认配置是局域网明文 HTTP（`http://192.168.x.x:8177/v1`），所以 A 的过渡方案在**只用局域网**的场景下其实够；但只要用户填公网端点，就必须 B/C。
+
+---
+
+## 8. P4 做到哪了（2026-12-07）
+
+| 项 | 状态 |
+| --- | --- |
+| `src/platform/window.h`：`StWin` 不透明句柄 + 几何/客户区/只挪位置/工作区/整屏/最小化/显示/置顶/任务栏/前台/焦点/光标限制/锁屏全屏进出/按类别名找实例/投自定义消息/进程 DPI | ✅ |
+| Win32 实现 `src/platform/win32/window_win32.c`：把 `ui_awtk.c` 里踩出来的动作原样搬进来（最小化状态下改位置不会显示，必须先 Restore；前台锁定要 `AttachThreadInput` 再抢） | ✅ |
+| POSIX 实现 `src/platform/posix/window_posix.c`：**诚实空实现** + `StWinHasFeature()` 全 0，编进 Linux/macOS 构建 | ✅ |
+| 界面层调用点迁移（`ui_awtk.c` / `main.c` / `media.c`）：`SetWindowPos`/`GetWindowRect`/`IsIconic`/`ShowWindow`/`SetForegroundWindow`/`ClipCursor`/`SPI_GETWORKAREA`/`SM_*VIRTUALSCREEN`/`FindWindowW`/`PostMessageW` 都走接缝 | ✅ P4 组 53→18 |
+| `test/unit/window_test.c`：空句柄 9 个入口不崩、非法类别名、几何往返、只挪位置不改尺寸、客户区≤外框、置顶/取消、按类别名找到（单实例桥靠它） | ✅ 新增 31 项，`ctest` 517 项 0 失败 |
+| 刻意不抽象：托盘（Windows `Shell_NotifyIcon` vs Linux StatusNotifierItem/D-Bus）、SDL 窗口过程子类化 + 启动防闪烁（`WS_EX_TOOLWINDOW` + CBT 钩子）、`WM_SETICON`/`TrackPopupMenu` | 🟡 留在界面层，理由写在 `window.h` 顶上 |
+| ubuntu 上把界面层编起来（`st_ui`）+ UI 快照回归 | ❌ 下一步 |
+| 能力降级在 Linux 上的真实行为（锁屏全屏/光标限制）| ❌ 等 P6 的 layer-shell / X11 实现 |
+
+顺手修掉一个 1.1.0 就有的显示 bug（不是移植引入的，`git log -S now100` 查到源头）：状态页
+"将在 HH:MM:SS 锁屏休息"实际显示的是"再过几秒"—— FILETIME 是 100ns 单位，代码写成
+`(remain/1000)*10000`，等于把毫秒当秒（差 1000 倍）。锁屏触发时间在 `core/session.c`，一直是对的。

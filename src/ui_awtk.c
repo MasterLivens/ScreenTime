@@ -1891,7 +1891,10 @@ static void RefreshStatus(void) {
     ULONGLONG now100, target;
     GetSystemTimeAsFileTime(&ft);
     now100 = ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-    target = now100 + (ULONGLONG)(remain / 1000) * 10000ULL;
+    /* FILETIME 的单位是 100ns，1 毫秒 = 10000 个单位，所以毫秒直接乘 10000。
+       以前写成 (remain / 1000) * 10000，等于把毫秒当成秒，显示出来的"将在几点锁屏"
+       永远是"再过几秒钟"（差 1000 倍）。锁屏本身的触发在 core/session.c，是对的。 */
+    target = now100 + (ULONGLONG)remain * 10000ULL;
     ft.dwLowDateTime  = (DWORD)(target & 0xFFFFFFFF);
     ft.dwHighDateTime = (DWORD)(target >> 32);
     FileTimeToSystemTime(&ft, &lockAt);

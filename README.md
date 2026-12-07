@@ -162,7 +162,7 @@ ctest --test-dir build\app_gl --output-on-failure             # 只跑 src\core 
 | --- | --- | --- |
 | `st_core` | `src\core\*.c` → 静态库（计时/惩罚/模型 JSON/颜色令牌/**加解密 + config.dat 容器**） | **Win / Linux / macOS 都要能编**（不碰 `windows.h`、不碰 AWTK、不碰 CNG） |
 | `st_core_tests` | `test\unit`，`ctest` 跑 | 三平台 |
-| `screentime` | 主程序（AWTK UI） | 目前仅 Windows（`src\*.c` 里还有 406 处 Win32 引用，见 §10 棘轮；`src\platform\` 已经接了一半） |
+| `screentime` | 主程序（AWTK UI） | 目前仅 Windows（`src\*.c` 里还有 267 处 Win32 引用，见 §10 棘轮；`src\platform\` 已经接了一大半） |
 | `screentime_launcher` | GL/soft 探测启动器 | Windows |
 | `uipreview` | 界面预览壳（`build.ps1 -Preview`） | Windows |
 
@@ -834,7 +834,7 @@ git add -A; git commit -m "..."  # 提交
 （见 §10.0.5）。`http_test.c` 是 HTTP 分帧/头校验/跳转，`net_test.c` 把传输层 `StHttpFetch` 打在
 **同进程里起的小服务器**上跑真字节（明文、chunked、对端不回字节的超时、明文走代理的绝对请求行、
 https 带 CA、不给 CA 必须拒、CONNECT 隧道）—— CI 不依赖外网（P3b）。
-现在 429 项断言；走 CMake/ctest 会再加 43 项（TLS 握手 7 + 传输层端到端 34 + CA bundle 2）= 472 项，三平台都能编：
+现在 474 项断言；走 CMake/ctest 会再加 43 项（TLS 握手 7 + 传输层端到端 34 + CA bundle 2）= 517 项，三平台都能编：
 
 ```powershell
 # Windows（gcc，不依赖 AWTK）
@@ -913,7 +913,7 @@ Linux 换成 libcurl/OpenSSL，证书链、超时、代理语义在边界上全�
 测试分三层，CI 都不依赖外网：
 
 ```powershell
-ctest --test-dir build/cmake_soft --output-on-failure   # 含回环 TLS 握手 + 传输层 8 个场景（472 项）
+ctest --test-dir build/cmake_soft --output-on-failure   # 含回环 TLS 握手 + 传输层 8 个场景 + 窗口接缝（517 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File test/run_models_fetch.ps1   # 真 ModelsFetch/VisionAnalyze 打假接口
 ```
 
@@ -925,6 +925,36 @@ powershell -NoProfile -ExecutionPolicy Bypass -File test/run_models_fetch.ps1   
 已知没界住的：`mbedtls_net_connect` 是阻塞的，DNS 和 TCP 握手本身没有超时；产品侧靠"出网都在工作线程"
 保证界面不冻结。
 
+### 10.0.7 文件 IO 和窗口这两层（P2c 收尾 + P4 第一刀）
+
+**config.c 的文件读写已经走平台层**（`StFileRead` / `StFileWriteAtomic` / `StFileExists` /
+`StFileRename` / `StFileDelete` / `StFileHiddenSet`）。写 `config.dat` 从 `CREATE_ALWAYS` 覆盖写
+改成**先写 `<path>.sttmp` 再改名覆盖**：崩溃或掉电不会留下半截配置（半截配置等于把家长密码丢了）。
+隐藏属性是新加的平台能力：Windows 上 `SetFileAttributesW`，POSIX 上**故意什么都不做**——
+`config.dat` 这个文件名是冻结的（旧版本写死的），不能为了"隐藏"改成 `.config.dat`，
+所以在 Linux 上它就是个普通文件，接口只保证"不因此报错"。
+
+**窗口这一层进了接缝** `src/platform/window.h`（`StWin` 是不透明句柄，Windows 上就是 `HWND`）：
+几何、客户区、只挪位置、工作区、整屏矩形、最小化/还原、显示/隐藏、置顶、任务栏按钮、
+前台/焦点、光标限制、锁屏全屏进出、按类别名找已运行实例、给它投一条"显示窗口"的自定义消息、
+进程 DPI 敏感度。`ui_awtk.c` 里原来 52 处直接调用现在只剩 18 处。
+
+**三块刻意没抽象**，理由写在 `window.h` 顶上，因为在 POSIX 侧它们不是同一个东西：
+
+- 托盘：Windows 是 `Shell_NotifyIcon`；Linux 桌面是 StatusNotifierItem/D-Bus，没有统一 API。
+- 子类化 SDL 窗口过程 + 启动瞬间防闪烁（临时 `WS_EX_TOOLWINDOW` + CBT 钩子）。
+- `WM_SETICON`、托盘菜单的 `TrackPopupMenu`（要 owner 窗口在前台，否则点外面不关菜单）。
+
+POSIX 半边是**诚实的空实现**并编进 Linux/macOS 构建：`StWinHasFeature()` 全返回 0，
+界面层先问能力再降级，降级会写日志（锁屏时限制光标失败会记"光标限制不可用（锁屏期间可能能把
+鼠标挪出去）"）。不能糊一层 API 就当自己支持：Wayland 客户端既不能限制指针也不能抢焦点，
+置顶要 layer-shell，X11 的 `_NET_WM_STATE_ABOVE` 又能被合成器拒绝。
+
+顺手修掉一个 1.1.0 就有的显示 bug：状态页"将在 HH:MM:SS 锁屏休息"显示的其实是"再过几秒"——
+FILETIME 单位是 100ns，代码写成 `(remain/1000)*10000`，把毫秒当成了秒（差 1000 倍）。
+锁屏**触发**时间在 `core/session.c` 里，一直是对的，只是这一行显示错。改完实测
+`已用 00:15 / 剩余 44:45 / 将在 17:31:03`（截图时刻 + 44:45）✅。
+
 ### 10.1 剩下的平台层
 
 **为什么程序只在 Windows 上编**：AWTK 本身是跨平台的（CI 里的 `awtk` job 就是证据），但本项目的
@@ -932,16 +962,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File test/run_models_fetch.ps1   
 
 | 模块 | Windows 依赖 | 移植到 Linux/macOS 需要 |
 |---|---|---|
-| `ui_awtk.c`（70 KB） | `SetWindowPos`/`FindWindowW`/托盘 `Shell_NotifyIcon`/`ClipCursor`/CBT 钩子 | X11/Wayland 或 Cocoa 的窗口与托盘（或改成纯 AWTK 内嵌托盘） |
+| `ui_awtk.c`（70 KB） | ~~`SetWindowPos`/`FindWindowW`/`ClipCursor`~~ **已进接缝**（§10.0.7）；剩托盘 `Shell_NotifyIcon`/窗口过程子类化/CBT 钩子 | X11/Wayland 或 Cocoa 的窗口与托盘（或改成纯 AWTK 内嵌托盘） |
 | `capture.c` | GDI `BitBlt` + GDI+ 存 PNG | X11 `XGetImage`/PipeWire、macOS `CGWindowListCreateImage` |
 | `hooks.c` | `WH_KEYBOARD_LL`/`WH_MOUSE_LL` | X11/evdev 输入监听、macOS `CGEventTap` |
-| `config.c`/`crypt.c` | CNG `BCrypt`（AES/PBKDF2）、注册表/隐藏属性 | OpenSSL（或 AWTK 已带的 mbedtls）+ POSIX 权限位 |
+| ~~`config.c`/`crypt.c`~~ | **crypto 已可移植**（§4.3），文件 IO/隐藏属性已走平台层（§10.0.7）；注册表自启仍待移植 | 启动项：`.desktop` autostart / systemd user unit |
 | `passwd.c` | `BCryptDeriveKeyPBKDF2` | 同上（mbedtls 有 PBKDF2） |
 | ~~`vision.c`/`models.c` 的 WinHTTP~~ | **已去掉**（P3b） | vendor 的 mbedTLS + 自己一份 socket/HTTP 栈，三平台同一份实现，见 §10.0.6 |
 | `media.c` | WASAPI/PDH（检测视频播放） | PulseAudio/CoreAudio + 窗口全屏检测 |
 | `main.c`/`logger.c`/`util.c` | `CreateMutexW`/`_beginthreadex`/`GetTickCount64` | pthreads + `clock_gettime`，文件 API 基本可移植 |
 
-粗算：**还剩 308 处 Win32 引用（见上面的分组）**；`src/platform/` 平台层已经立起来并接了一部分（§10.0.5），
+粗算：**还剩 267 处 Win32 引用（见上面的分组）**；`src/platform/` 平台层已经立起来并接了一部分（§10.0.5），
 出网那一整块（79 处 WinHTTP）已经归零（§10.0.6），剩下的主要是 `config.c`/`util.c` 的文件 IO 和窗口/托盘/截图/
 输入那几个组。所以"Linux/macOS
 编译通过"不是加个 CI 就能得到的：得把上面这张表逐行换掉，CI 用矩阵守住每步。
