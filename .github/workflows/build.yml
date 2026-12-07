@@ -241,7 +241,9 @@ jobs:
           ./test/run_cfg_roundtrip.ps1
           if ($LASTEXITCODE -ne 0) { Write-Host "##[error]cfg_roundtrip failed (exit $LASTEXITCODE)"; exit 1 }
 
-      - name: HTTP product-path test (P3b: real ModelsFetch vs fake API)
+      # 坑：step 名里出现 ": " 会让 workflow 文件解析失败，GitHub 生成一个
+      # "没有 job 的 failure run"（看 API 像 0 个 job），本地看不出来。
+      - name: HTTP product-path test (P3b, real ModelsFetch vs fake API)
         shell: pwsh
         run: |
           # P3b's whole point is ONE http/https stack on every OS. This drives the real
