@@ -139,13 +139,16 @@ Write-Host ('core purity checked: {0} files: {1}' -f $coreFiles.Count, $coreName
 # The platform *interface* is included by app code all over the place, so it has
 # to stay OS-neutral: HANDLE / HWND / pthread_* / dirent in platform.h would leak
 # straight back into main.c and we would be back where we started.
-$iface = Join-Path (Join-Path (Join-Path $root 'src') 'platform') 'platform.h'
-if (Test-Path $iface) {
-  $t = Get-CodeOnly $iface
-  foreach ($bad in @('#\s*include\s*[<"](windows|awtk|unistd|dirent|pthread)','\bHWND\b','\bHANDLE\b','\bLONGLONG\b','__declspec','\bBCrypt','\bWinHttp','\bpthread_')) {
-    if ([regex]::IsMatch($t, $bad)) { $coreViolations += ("platform.h: {0}" -f $bad) }
+$ifaceDir = Join-Path $root 'src\platform'
+$ifaces = @(Get-ChildItem -Path $ifaceDir -Filter '*.h' -File -ErrorAction SilentlyContinue)
+if ($ifaces.Count -gt 0) {
+  foreach ($h in $ifaces) {
+    $t = Get-CodeOnly $h.FullName
+    foreach ($bad in @('#\s*include\s*[<"](windows|awtk|unistd|dirent|pthread|winsock|mbedtls)','\bHWND\b','\bHANDLE\b','\bLONGLONG\b','__declspec','\bBCrypt','\bWinHttp','\bpthread_','\bSOCKET\b','\bmbedtls_')) {
+      if ([regex]::IsMatch($t, $bad)) { $coreViolations += ("{0}: {1}" -f $h.Name, $bad) }
+    }
   }
-  Write-Host 'platform interface purity checked: src\platform\platform.h'
+  Write-Host ('platform interface purity checked: {0} files: {1}' -f $ifaces.Count, (($ifaces | ForEach-Object { $_.Name }) -join ' '))
 }
 
 $ok = $true

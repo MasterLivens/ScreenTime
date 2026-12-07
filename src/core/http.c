@@ -290,12 +290,13 @@ static int Append(char *out, int cap, int *n, const char *s)
     return 1;
 }
 
-int StHttpBuildRequest(char *out, int cap, const StUrl *u, const char *method,
-                       const StHttpHeader *hdrs, int hdrCount,
-                       const void *body, int bodyLen)
+int StHttpBuildRequestEx(char *out, int cap, const StUrl *u, const char *method,
+                         const StHttpHeader *hdrs, int hdrCount,
+                         const void *body, int bodyLen, int absoluteUri)
 {
     int n = 0, i;
-    char line[ST_URL_PATH_MAX + 64];
+    char line[ST_URL_MAX + 64];
+    char target[ST_URL_MAX];
 
     if (!out || cap <= 0 || !u || !method || !*method) return 0;
     if ((int)strlen(method) > 16) return 0;      /* 只见过 GET/POST/PUT/DELETE/OPTIONS 这个量级 */
@@ -304,7 +305,12 @@ int StHttpBuildRequest(char *out, int cap, const StUrl *u, const char *method,
     if (bodyLen < 0) bodyLen = 0;
     if (bodyLen > 0 && !body) return 0;
 
-    snprintf(line, sizeof line, "%s %s HTTP/1.1\r\n", method, u->path);
+    if (absoluteUri) {
+        if (!StUrlFormat(u, target, (int)sizeof target)) return 0;
+    } else {
+        if (!CopyTo(target, (int)sizeof target, u->path, (int)strlen(u->path))) return 0;
+    }
+    snprintf(line, sizeof line, "%s %s HTTP/1.1\r\n", method, target);
     if (!Append(out, cap, &n, line)) return 0;
 
     {
@@ -354,6 +360,13 @@ int StHttpBuildRequest(char *out, int cap, const StUrl *u, const char *method,
 }
 
 /* ---------------- response ---------------- */
+
+int StHttpBuildRequest(char *out, int cap, const StUrl *u, const char *method,
+                       const StHttpHeader *hdrs, int hdrCount,
+                       const void *body, int bodyLen)
+{
+    return StHttpBuildRequestEx(out, cap, u, method, hdrs, hdrCount, body, bodyLen, 0);
+}
 
 void StHttpResponseInit(StHttpResponse *r)
 {

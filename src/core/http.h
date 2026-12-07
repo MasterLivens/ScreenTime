@@ -56,6 +56,12 @@ int StHttpBuildRequest(char *out, int cap, const StUrl *u, const char *method,
                        const StHttpHeader *hdrs, int hdrCount,
                        const void *body, int bodyLen);
 
+/* 同上，但 absoluteUri=1 时请求行用绝对形式（"GET http://host/v1/x HTTP/1.1"）——
+ * 明文 HTTP 走代理必须这样（RFC 9112 5.3.2）。https 走代理是 CONNECT 隧道，不用这个。 */
+int StHttpBuildRequestEx(char *out, int cap, const StUrl *u, const char *method,
+                         const StHttpHeader *hdrs, int hdrCount,
+                         const void *body, int bodyLen, int absoluteUri);
+
 /* header 值里出现 CR/LF/NUL 就是注入，返回 0 */
 int StHttpHeaderValueSafe(const char *value);
 

@@ -433,8 +433,15 @@ portal 能部分绕，但代价是把锁屏强度降成"用户每次同意"。�
 | `test/unit/tls_test.c` | 回环真握手 + ping/pong；两个反例：没 CA 必须拒、域名不对必须拒。自签名证书到 2126 年过期 |
 | `src/core/http.{c,h}` | 已写完：URL 解析、Host 头、相对 Location、请求拼装、响应增量解析（Content-Length / chunked / 读到 EOF）、跳转策略 |
 | `test/unit/http_test.c` | 130 项左右断言，覆盖"一次喂 1 字节""两个不一样的 Content-Length 必须断""头值带 CR/LF 必须拒""chunked 的扩展/trailer/缺终止块" |
-| 平台层 `StHttp*`（socket + TLS，用 `mbedtls_net_*`） | **没做** |
-| `tools/fakeapi.py` 假服务器 + 换掉 `vision.c`/`models.c` 的 WinHTTP | **没做**（棘轮 http 组还是 79） |
+| `src/platform/http_transport.{c,h}`：`StHttpFetch` 一次性取回（socket + mbedTLS，http/https 同一套） | 已做。代理：明文走绝对请求行，https 走 CONNECT 隧道；总超时 + body 上限；`verifyPeer=1` 但没给 CA 文件 -> **直接失败**（mbedTLS 不读系统信任库，"没配就放行"等于没有证书校验） |
+| `test/unit/net_test.c`：把 `StHttpFetch` 打在同进程起的小服务器上 | 已做（明文 / chunked / 静默超时 / 明文代理 / https+CA / https 不给 CA 必须拒 / 显式跳过校验 / CONNECT 隧道），CI 不依赖外网 |
+| 换掉 `vision.c`/`models.c` 的 WinHTTP | **没做**（棘轮 http 组还是 79）—— 下一步 |
+
+已知没界住的地方：`mbedTLS` 的 `mbedtls_net_connect` 是阻塞的，**DNS 和 TCP 握手本身没有超时**
+（界住要自己写非阻塞 connect）。产品侧靠"出网都在工作线程"保证界面不冻结。
+
+单测又抓到一次：测试里服务器侧 chunked 块长写错（`ue,"n"` 是 6 字节不是 5），客户端报
+"chunk 数据后面不是 CRLF" —— 说明分帧确实在校，不是走过场。
 
 `src/core/http.c` 写的时候被单测抓到四个真错，值得记着：
 

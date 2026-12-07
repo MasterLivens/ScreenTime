@@ -96,6 +96,12 @@ endif()
 if (ST_WITH_MBEDTLS)
   set(MBEDTLS_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mbedtls)
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/mbedtls.cmake)
+
+  # st_net: one-shot HTTP/HTTPS transport (P3b). Portable source, one socket path
+  # for http and https both -- no libcurl, no WinHTTP/SChannel fork.
+  add_library(st_net STATIC src/platform/http_transport.c)
+  target_include_directories(st_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(st_net PUBLIC st_tls st_core st_platform)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -146,6 +152,9 @@ function(st_configure_app_targets)
     "${AWTK_IMPORT_LIB}"
     gdiplus winhttp bcrypt pdh ole32
     ${AWTK_SYSTEM_LIBS})
+  if (ST_WITH_MBEDTLS)
+    list(APPEND _appLibs st_net)   # P3b: app will call StHttpFetch instead of WinHTTP
+  endif()
 
   file(GLOB _appSources ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 

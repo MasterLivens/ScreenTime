@@ -10,6 +10,7 @@ void HttpTestsRun(void);
 void PlatformTestsRun(void);
 #ifdef ST_HAVE_TLS_TESTS
 void TlsTests_Run(void);
+void NetFetchTestsRun(void);
 #endif
 
 int main(void) {
@@ -26,6 +27,7 @@ int main(void) {
   PlatformTestsRun();
 #ifdef ST_HAVE_TLS_TESTS
   TlsTests_Run();
+  NetFetchTestsRun();
 #endif
   return TtSummary();
 }

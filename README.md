@@ -831,8 +831,10 @@ git add -A; git commit -m "..."  # 提交
 密码错误加罚时）、模型列表 JSON 解析、颜色令牌 + WCAG 对比度，以及 P3 加进来的 SHA-256 / HMAC / PBKDF2 / AES-256-CBC
 和 `config.dat` 容器（金样由 `tools\goldencfg.py` 独立生成，见 §4.3），加 `core\http.c`（HTTP/1.1
 分帧 + 头部校验 + 跳转，P3b）。P2 又加进 `src\platform\` 平台层
-（见 §10.0.5）。`http_test.c` 是 HTTP 分帧/头校验/跳转（P3b）。现在 429 项断言（走 CMake/ctest 还会多
-7 项 TLS 握手），三平台都能编：
+（见 §10.0.5）。`http_test.c` 是 HTTP 分帧/头校验/跳转，`net_test.c` 把传输层 `StHttpFetch` 打在
+**同进程里起的小服务器**上跑真字节（明文、chunked、对端不回字节的超时、明文走代理的绝对请求行、
+https 带 CA、不给 CA 必须拒、CONNECT 隧道）—— CI 不依赖外网（P3b）。
+现在 429 项断言；走 CMake/ctest 会再加 41 项（TLS 握手 7 + 传输层端到端 34）= 470 项，三平台都能编：
 
 ```powershell
 # Windows（gcc，不依赖 AWTK）
