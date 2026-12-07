@@ -150,10 +150,34 @@ function(st_configure_app_targets)
     st_core
     st_platform
     "${AWTK_IMPORT_LIB}"
-    gdiplus winhttp bcrypt pdh ole32
+    gdiplus bcrypt pdh ole32
     ${AWTK_SYSTEM_LIBS})
   if (ST_WITH_MBEDTLS)
-    list(APPEND _appLibs st_net)   # P3b: app will call StHttpFetch instead of WinHTTP
+    list(APPEND _appLibs st_net)   # P3b: StHttpFetch replaced WinHTTP entirely
+  endif()
+
+  # Product-path HTTP test (P3b): the REAL ModelsFetch() against tools/fakeapi.py.
+  # Not in ctest -- it needs the fake server running, so test/run_models_fetch.ps1
+  # (and the CI app job) drives it. Windows-only because Config is WCHAR-based.
+  if (ST_BUILD_TESTS AND ST_WITH_MBEDTLS)
+    set(_httpTestSrcs
+      ${CMAKE_CURRENT_SOURCE_DIR}/test/integration/models_fetch.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/config.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/crypt.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/passwd.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/models.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/vision.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/netutil.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/util.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/logger.c)
+    add_executable(st_models_fetch_test ${_httpTestSrcs})
+    target_include_directories(st_models_fetch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(st_models_fetch_test PRIVATE
+      UNICODE _UNICODE _WIN32_WINNT=0x0601 _WIN32_IE=0x0600)
+    target_link_libraries(st_models_fetch_test PRIVATE st_core st_platform st_net)
+    if (MINGW)
+      target_link_options(st_models_fetch_test PRIVATE -static)
+    endif()
   endif()
 
   file(GLOB _appSources ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
@@ -165,6 +189,16 @@ function(st_configure_app_targets)
   if (MINGW)
     # Same as the legacy path: static MinGW runtime, awtk.dll stays dynamic.
     target_link_options(screentime PRIVATE -static)
+  endif()
+
+  # mbedTLS does not read the OS trust store, so we ship our own CA bundle next to
+  # the exe (netutil.c looks for cacert.pem there).
+  if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/ca/cacert.pem)
+    add_custom_command(TARGET screentime POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              ${CMAKE_CURRENT_SOURCE_DIR}/ca/cacert.pem
+              $<TARGET_FILE_DIR:screentime>/cacert.pem
+      VERBATIM)
   endif()
 
   # --- AWTK smoke probe (dev tool; kept from the old hand-written CMakeLists) --

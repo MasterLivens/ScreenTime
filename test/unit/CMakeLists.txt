@@ -95,6 +95,12 @@ if (ST_WITH_MBEDTLS)
   else()
     target_sources(st_core_tests PRIVATE ${ST_ROOT}/src/platform/http_transport.c)
   endif()
+  # The CA bundle we ship is part of the product (mbedTLS has no trust store), so
+  # a truncated/stale download should fail here, not on a user's machine.
+  if (EXISTS ${ST_ROOT}/ca/cacert.pem)
+    target_compile_definitions(st_core_tests PRIVATE
+      ST_CA_BUNDLE_PATH="${ST_ROOT}/ca/cacert.pem")
+  endif()
 endif()
 
 if (MSVC)

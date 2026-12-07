@@ -7,16 +7,13 @@
  * ========================================================================== */
 
 #include <windows.h>
-#include <winhttp.h>
 #include <strsafe.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "models.h"
+#include "netutil.h"
+#include "core/http.h"
 #include "core/model_list.h"
-
-#ifndef SECURITY_FLAG_IGNORE_WRONG_USAGE
-#define SECURITY_FLAG_IGNORE_WRONG_USAGE 0x00000200
-#endif
 
 /* ---------------- 常用接口预置 ---------------- */
 
@@ -46,64 +43,7 @@ const ApiPreset *ApiPresetAt(int index) {
 
 /* ---------------- 错误解释（与 vision.c 对齐的精简版） ---------------- */
 
-static void Describe(DWORD err, DWORD sec, WCHAR *out, int cap)
-{
-    const WCHAR *m = NULL;
-    out[0] = 0;
-    switch (err) {
-    case ERROR_WINHTTP_SECURE_FAILURE:
-        if (sec & WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA) m = L"证书不受信任（自签请装根证书或设 tls_insecure=1）";
-        else if (sec & WINHTTP_CALLBACK_STATUS_FLAG_CERT_CN_INVALID) m = L"证书与主机名不匹配";
-        else if (sec & WINHTTP_CALLBACK_STATUS_FLAG_CERT_DATE_INVALID) m = L"证书已过期或系统时间不对";
-        else if (sec & WINHTTP_CALLBACK_STATUS_FLAG_SECURITY_CHANNEL_ERROR) m = L"TLS 握手失败";
-        else m = L"HTTPS 安全校验失败";
-        break;
-    case ERROR_WINHTTP_SECURE_CHANNEL_ERROR: m = L"TLS 握手失败（端口可能不是 HTTPS）"; break;
-    case ERROR_WINHTTP_SECURE_INVALID_CERT: m = L"证书无效"; break;
-    case ERROR_WINHTTP_CLIENT_CERT_NO_PRIVATE_KEY: m = L"TLS 取不到客户端证书私钥（凭据异常）"; break;
-    case ERROR_WINHTTP_CLIENT_CERT_NO_ACCESS_PRIVATE_KEY: m = L"无权访问客户端证书私钥"; break;
-    case ERROR_WINHTTP_NAME_NOT_RESOLVED: m = L"域名解析失败"; break;
-    case ERROR_WINHTTP_CANNOT_CONNECT: m = L"连接被拒绝（端口没开或地址不对）"; break;
-    case ERROR_WINHTTP_TIMEOUT: m = L"连接超时"; break;
-    case ERROR_WINHTTP_CONNECTION_ERROR: m = L"连接被中断（端口可能不是 HTTPS）"; break;
-    case ERROR_WINHTTP_INVALID_URL: m = L"接口地址格式不对"; break;
-    default: break;
-    }
-    if (m) StringCchCopyW(out, (size_t)cap, m);
-    else if (err >= (DWORD)(WINHTTP_ERROR_BASE + 150) && err <= (DWORD)(WINHTTP_ERROR_BASE + 199))
-        StringCchPrintfW(out, (size_t)cap, L"HTTPS/TLS 相关失败（WinHTTP %lu）", (unsigned long)err);
-    else
-        StringCchPrintfW(out, (size_t)cap, L"请求失败（WinHTTP %lu）", (unsigned long)err);
-}
-
-/* ---------------- URL 拆分（与 vision.c 同规则） ---------------- */
-
-static int SplitUrl(const WCHAR *url, WCHAR *host, size_t hostN, INTERNET_PORT *port,
-                    WCHAR *path, size_t pathN, BOOL *secure)
-{
-    const WCHAR *p = url, *slash, *colon, *q, *hEnd;
-    size_t hlen;
-    *secure = FALSE;
-    *port = INTERNET_DEFAULT_HTTP_PORT;
-    if (!_wcsnicmp(p, L"https://", 8)) { *secure = TRUE; *port = INTERNET_DEFAULT_HTTPS_PORT; p += 8; }
-    else if (!_wcsnicmp(p, L"http://", 7)) { p += 7; }
-    slash = wcschr(p, L'/');
-    hEnd = slash ? slash : p + wcslen(p);
-    colon = NULL;
-    for (q = p; q < hEnd; q++) if (*q == L':') { colon = q; break; }
-    if (colon) hEnd = colon;
-    hlen = (size_t)(hEnd - p);
-    if (hlen == 0 || hlen + 1 > hostN) return 0;
-    memcpy(host, p, hlen * sizeof(WCHAR));
-    host[hlen] = 0;
-    if (colon) { int pv = _wtoi(colon + 1); if (pv > 0 && pv < 65536) *port = (INTERNET_PORT)pv; }
-    StringCchCopyW(path, pathN, slash ? slash : L"/");
-    return 1;
-}
-
-/* ---------------- 从 JSON 里抠模型 id ----------------
-   解析在 src/core/model_list.c（无平台依赖、有单测），这里只做
-   UTF-8 -> WCHAR 的转换，界面那边的签名保持不变。 */
+/* 模型 id 从 JSON 里抠出来交给 core（StModelIdsFromJson），这里只负责 WCHAR 转换 */
 static int CollectIds(const char *json, WCHAR ids[][128], int maxIds)
 {
     char (*tmp)[ST_MODEL_ID_MAX];
@@ -127,90 +67,56 @@ static int CollectIds(const char *json, WCHAR ids[][128], int maxIds)
 int ModelsFetch(const Config *cfg, WCHAR ids[][128], int maxIds, int *count,
                 WCHAR *why, int whyCap)
 {
-    WCHAR host[256], path[512], full[600];
-    INTERNET_PORT port;
-    BOOL secure = FALSE;
-    HINTERNET s = NULL, c = NULL, r = NULL;
-    DWORD status = 0, sz;
-    char *body = NULL;
-    size_t cap = 256 * 1024, got = 0;
-    int ok = 0;
+    StHttpCfg hc;
+    StHttpResponse resp;
+    StHttpHeader h[2];
+    int hn = 0, ok = 0;
+    char url[1024], bearer[512], why8[256] = "";
+    char *text = NULL;
+    const char *body = NULL;
+    int blen = 0;
 
     if (count) *count = 0;
     if (why && whyCap > 0) why[0] = 0;
 
-    if (!SplitUrl(cfg->api_url, host, 256, &port, path, 512, &secure)) {
-        if (why) StringCchCopyW(why, (size_t)whyCap, L"接口地址格式不对");
+    /* P3b：走 src/platform/http_transport.c（socket + vendor 的 mbedTLS），
+       不再是 WinHTTP —— 三平台同一份实现，代理/超时/证书语义才不会各平台一套。 */
+    if (!ApiUrlUtf8(cfg, L"/models", url, (int)sizeof url, why, whyCap)) return 0;
+    if (!HttpOptFromConfig(cfg, &hc, 20000, 2 * 1024 * 1024, why, whyCap)) return 0;
+
+    if (cfg->api_key[0] && ApiBearerUtf8(cfg, bearer, (int)sizeof bearer)) {
+        h[hn].name = "Authorization";
+        h[hn].value = bearer;
+        hn++;
+    }
+    h[hn].name = "Accept";
+    h[hn].value = "application/json";
+    hn++;
+
+    if (!StHttpFetch(url, "GET", h, hn, NULL, 0, &hc.opt, &resp, why8, (int)sizeof why8)) {
+        WhyUtf8ToW(why8[0] ? why8 : "请求失败", why, whyCap);
+        StHttpResponseFree(&resp);
         return 0;
     }
-    StringCchCopyW(full, 600, path);
-    if (full[wcslen(full) - 1] == L'/') full[wcslen(full) - 1] = 0;
-    StringCchCatW(full, 600, L"/models");
-
-    s = WinHttpOpen(L"ScreenTime-models/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!s) { if (why) Describe(GetLastError(), 0, why, whyCap); return 0; }
-    WinHttpSetTimeouts(s, 5000, 5000, 10000, 20000);
-
-    c = WinHttpConnect(s, host, port, 0);
-    if (!c) { if (why) Describe(GetLastError(), 0, why, whyCap); goto done; }
-
-    r = WinHttpOpenRequest(c, L"GET", full, NULL, WINHTTP_NO_REFERER,
-                           WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0);
-    if (!r) { if (why) Describe(GetLastError(), 0, why, whyCap); goto done; }
-
-    if (secure && cfg->tls_insecure) {
-        DWORD flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
-                      SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_WRONG_USAGE;
-        WinHttpSetOption(r, WINHTTP_OPTION_SECURITY_FLAGS, &flags, sizeof(flags));
-    }
-    if (cfg->api_key[0]) {
-        WCHAR auth[320];
-        StringCchCopyW(auth, 320, L"Authorization: Bearer ");
-        StringCchCatW(auth, 320, cfg->api_key);
-        WinHttpAddRequestHeaders(r, auth, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD);
-    }
-    WinHttpAddRequestHeaders(r, L"Accept: application/json", (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD);
-
-    if (!WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, NULL, 0, 0, 0) ||
-        !WinHttpReceiveResponse(r, NULL)) {
-        DWORD err = GetLastError(), sec = 0, sl = sizeof(sec);
-        WinHttpQueryOption(r, WINHTTP_OPTION_SECURITY_FLAGS, &sec, &sl);
-        if (why) Describe(err, sec, why, whyCap);
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        StringCchPrintfW(why, (size_t)whyCap, L"服务器返回 HTTP %d（检查接口地址/密钥）",
+                         resp.statusCode);
         goto done;
     }
 
-    sz = sizeof(status);
-    WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
-    if (status < 200 || status >= 300) {
-        if (why) StringCchPrintfW(why, (size_t)whyCap, L"服务器返回 HTTP %lu（检查接口地址/密钥）",
-                                  (unsigned long)status);
-        goto done;
-    }
-
-    body = (char *)malloc(cap);
-    if (!body) { if (why) StringCchCopyW(why, (size_t)whyCap, L"内存不足"); goto done; }
-    for (;;) {
-        DWORD avail = 0, read = 0;
-        if (!WinHttpQueryDataAvailable(r, &avail) || avail == 0 || got + 1 >= cap) break;
-        if (avail > cap - got - 1) avail = (DWORD)(cap - got - 1);
-        if (!WinHttpReadData(r, body + got, avail, &read) || read == 0) break;
-        got += read;
-    }
-    body[got] = 0;
-
-    if (count) *count = CollectIds(body, ids, maxIds);
+    StHttpResponseBody(&resp, &body, &blen);
+    text = (char *)malloc((size_t)blen + 1);
+    if (!text) { StringCchCopyW(why, (size_t)whyCap, L"内存不足"); goto done; }
+    (void)StHttpResponseBodyText(&resp, text, blen + 1);   /* 截断也照样解析：宁可少几个模型 */
+    if (count) *count = CollectIds(text, ids, maxIds);
     if (count && *count == 0) {
-        if (why) StringCchCopyW(why, (size_t)whyCap, L"接口返回里没有模型列表（可能不支持 /models）");
+        StringCchCopyW(why, (size_t)whyCap, L"接口返回里没有模型列表（可能不支持 /models）");
         goto done;
     }
     ok = 1;
 
 done:
-    if (body) free(body);
-    if (r) WinHttpCloseHandle(r);
-    if (c) WinHttpCloseHandle(c);
-    if (s) WinHttpCloseHandle(s);
+    if (text) free(text);
+    StHttpResponseFree(&resp);
     return ok;
 }

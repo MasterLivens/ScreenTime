@@ -435,7 +435,10 @@ portal 能部分绕，但代价是把锁屏强度降成"用户每次同意"。�
 | `test/unit/http_test.c` | 130 项左右断言，覆盖"一次喂 1 字节""两个不一样的 Content-Length 必须断""头值带 CR/LF 必须拒""chunked 的扩展/trailer/缺终止块" |
 | `src/platform/http_transport.{c,h}`：`StHttpFetch` 一次性取回（socket + mbedTLS，http/https 同一套） | 已做。代理：明文走绝对请求行，https 走 CONNECT 隧道；总超时 + body 上限；`verifyPeer=1` 但没给 CA 文件 -> **直接失败**（mbedTLS 不读系统信任库，"没配就放行"等于没有证书校验） |
 | `test/unit/net_test.c`：把 `StHttpFetch` 打在同进程起的小服务器上 | 已做（明文 / chunked / 静默超时 / 明文代理 / https+CA / https 不给 CA 必须拒 / 显式跳过校验 / CONNECT 隧道），CI 不依赖外网 |
-| 换掉 `vision.c`/`models.c` 的 WinHTTP | **没做**（棘轮 http 组还是 79）—— 下一步 |
+| 换掉 `vision.c`/`models.c` 的 WinHTTP | **已做完**：`src/` 里 `WinHttp`/`winhttp` 归零，CMake 不再链 `winhttp`。棘轮 http 组 **79 -> 0**，总数 **396 -> 308** |
+| `ca/cacert.pem`（113 张根证书，curl 维护，MPL-2.0） | 已带。mbedTLS 不读系统信任库，必须自己带；CMake 链接后拷到 exe 旁边；`netutil.c: CaBundleUtf8` 按 `ST_CA_FILE` -> exe 目录 -> 上级 -> `resources/ca/` 找 |
+| `tools/fakeapi.py` + `test/integration/models_fetch.c`（**产品路径**端到端） | 已做：真 `ModelsFetch()`/`VisionAnalyze()` 打在假接口上，断言 id 列表（含中文 id）、401 的说明、"连不上不能说成没有列表"、真 PNG 的 POST + content 抠取；runner 还断言**服务端看到的请求**（Host / Bearer / identity / close）。`test/run_models_fetch.ps1`，CI app job 已加 |
+| 剩下没做的 P3b 收尾 | 视觉/模型的**跳转跟随**（现在不跟 3xx，只把状态码交出去）、请求重试、`tools/httpget.c` 故意保留 WinHTTP（诊断工具，拿系统栈对照才有意义） |
 
 已知没界住的地方：`mbedTLS` 的 `mbedtls_net_connect` 是阻塞的，**DNS 和 TCP 握手本身没有超时**
 （界住要自己写非阻塞 connect）。产品侧靠"出网都在工作线程"保证界面不冻结。

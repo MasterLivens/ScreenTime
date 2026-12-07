@@ -241,6 +241,18 @@ jobs:
           ./test/run_cfg_roundtrip.ps1
           if ($LASTEXITCODE -ne 0) { Write-Host "##[error]cfg_roundtrip failed (exit $LASTEXITCODE)"; exit 1 }
 
+      - name: HTTP product-path test (P3b: real ModelsFetch vs fake API)
+        shell: pwsh
+        run: |
+          # P3b's whole point is ONE http/https stack on every OS. This drives the real
+          # ModelsFetch() (Config -> models.c -> core/http.c -> platform transport) against
+          # tools/fakeapi.py on 127.0.0.1, and asserts what the SERVER saw (Host, Bearer,
+          # Accept-Encoding: identity, Connection: close). No external network involved.
+          cmake --build build/cmake_soft --target st_models_fetch_test
+          if ($LASTEXITCODE -ne 0) { Write-Host "##[error]st_models_fetch_test build failed (exit $LASTEXITCODE)"; exit 1 }
+          ./test/run_models_fetch.ps1 -BuildDir build/cmake_soft
+          if ($LASTEXITCODE -ne 0) { Write-Host "##[error]models fetch test failed (exit $LASTEXITCODE)"; exit 1 }
+
       - name: Smoke test (best effort; runner has no interactive desktop)
         continue-on-error: true
         shell: pwsh

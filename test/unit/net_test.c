@@ -391,4 +391,16 @@ void NetFetchTestsRun(void)
     StThreadJoin(th, 6000);
 
     StFileDelete(caPath);
+
+#ifdef ST_CA_BUNDLE_PATH
+    /* 随包发布的 CA bundle：必须能被 mbedTLS 解析，而且别是半个文件 */
+    {
+        mbedtls_x509_crt bundle;
+        mbedtls_x509_crt_init(&bundle);
+        TT_EQI(mbedtls_x509_crt_parse_file(&bundle, ST_CA_BUNDLE_PATH), 0,
+               "随包的 ca/cacert.pem 必须能解析");
+        TT_OK(bundle.next != NULL, "CA bundle 里至少要有证书（不是空/截断文件）");
+        mbedtls_x509_crt_free(&bundle);
+    }
+#endif
 }

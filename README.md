@@ -834,7 +834,7 @@ git add -A; git commit -m "..."  # 提交
 （见 §10.0.5）。`http_test.c` 是 HTTP 分帧/头校验/跳转，`net_test.c` 把传输层 `StHttpFetch` 打在
 **同进程里起的小服务器**上跑真字节（明文、chunked、对端不回字节的超时、明文走代理的绝对请求行、
 https 带 CA、不给 CA 必须拒、CONNECT 隧道）—— CI 不依赖外网（P3b）。
-现在 429 项断言；走 CMake/ctest 会再加 41 项（TLS 握手 7 + 传输层端到端 34）= 470 项，三平台都能编：
+现在 429 项断言；走 CMake/ctest 会再加 43 项（TLS 握手 7 + 传输层端到端 34 + CA bundle 2）= 472 项，三平台都能编：
 
 ```powershell
 # Windows（gcc，不依赖 AWTK）
@@ -887,6 +887,44 @@ Win32 调用点”是另一个口径（只数调用），两个数字不必对�
 Linux 编译时才炸；（2）线程 join 超时后必须收回句柄（Windows 不 `CloseHandle` 就是超时一次漏一个，
 POSIX 要 detach），`StThreadJoin` 里已经处理了。
 
+### 10.0.6 出网这一整块换成一套（P3b，做完了）
+
+以前 `vision.c`/`models.c` 各写一遍 WinHTTP。**跨平台项目最坏的一种写法**：Windows 用系统 TLS、
+Linux 换成 libcurl/OpenSSL，证书链、超时、代理语义在边界上全不一样，出问题只在某一台机器上复现。
+现在的形状：
+
+| 层 | 文件 | 是什么 |
+|---|---|---|
+| 消息 | `src\core\http.c` | URL 解析、请求拼装、响应**增量**解析（Content-Length / chunked / EOF 结尾）、跳转策略。纯解析，喂字节就行 |
+| 传输 | `src\platform\http_transport.c` | `StHttpFetch()`：socket + vendor 的 mbedTLS，http/https 同一条路径；总超时、body 上限、明文走代理用绝对请求行、https 走 CONNECT 隧道 |
+| TLS | `third_party\mbedtls` | **mbed TLS 3.6.8**（LTS，支持 TLS 1.3），静态链进 exe。AWTK 自带那份是 2.25.0（2020 年，无 TLS 1.3，有 CVE），没用它 |
+| CA | `ca\cacert.pem` | mbedTLS 不读系统信任库，必须自己带（curl 维护的 Mozilla 根证书集，MPL-2.0）；找的顺序见 `CaBundleUtf8` |
+
+几条刻意的"不宽容"：
+
+- **要校验证书但没带 `cacert.pem` -> 直接报错**，绝不退化成"那就不校验"。
+- 头值里有 CR/LF 直接拒；调用方自己塞 `Host`/`Content-Length`/`Connection`/`Accept-Encoding` 也拒
+  （重复 `Content-Length` 是请求走私的形状）。
+- 两个不一样的 `Content-Length` = 协议错误。
+- 明确 `Accept-Encoding: identity`：我们不解 gzip，服务端偷偷 gzip 就会变垃圾。
+- `301/302/303` 跟随时换 GET（不会把 POST body 重发到新端点），`307` 保持原方法；只跟 http/https。
+- 请求缓冲在堆上：`static char[]` 会被识别线程和拉列表线程同时用（数据竞争）。
+
+测试分三层，CI 都不依赖外网：
+
+```powershell
+ctest --test-dir build/cmake_soft --output-on-failure   # 含回环 TLS 握手 + 传输层 8 个场景（472 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File test/run_models_fetch.ps1   # 真 ModelsFetch/VisionAnalyze 打假接口
+```
+
+`test/run_models_fetch.ps1` 起 `tools/fakeapi.py`（127.0.0.1 明文），跑**产品代码**（`Config` -> `ModelsFetch`
+-> `core/http.c` -> 传输层），断言拿到的 id 列表（含中文 id）、401 的人话说明、"连不上不能报成没有列表"、
+真 PNG 的 POST + `choices[0].message.content` 抠取；还断言**服务端看到的请求**（`Host` / `Bearer` /
+`identity` / `close`）。反例也算：https 不给 CA 必须连不上。
+
+已知没界住的：`mbedtls_net_connect` 是阻塞的，DNS 和 TCP 握手本身没有超时；产品侧靠"出网都在工作线程"
+保证界面不冻结。
+
 ### 10.1 剩下的平台层
 
 **为什么程序只在 Windows 上编**：AWTK 本身是跨平台的（CI 里的 `awtk` job 就是证据），但本项目的
@@ -899,12 +937,13 @@ POSIX 要 detach），`StThreadJoin` 里已经处理了。
 | `hooks.c` | `WH_KEYBOARD_LL`/`WH_MOUSE_LL` | X11/evdev 输入监听、macOS `CGEventTap` |
 | `config.c`/`crypt.c` | CNG `BCrypt`（AES/PBKDF2）、注册表/隐藏属性 | OpenSSL（或 AWTK 已带的 mbedtls）+ POSIX 权限位 |
 | `passwd.c` | `BCryptDeriveKeyPBKDF2` | 同上（mbedtls 有 PBKDF2） |
-| `vision.c` | WinHTTP | libcurl |
+| ~~`vision.c`/`models.c` 的 WinHTTP~~ | **已去掉**（P3b） | vendor 的 mbedTLS + 自己一份 socket/HTTP 栈，三平台同一份实现，见 §10.0.6 |
 | `media.c` | WASAPI/PDH（检测视频播放） | PulseAudio/CoreAudio + 窗口全屏检测 |
 | `main.c`/`logger.c`/`util.c` | `CreateMutexW`/`_beginthreadex`/`GetTickCount64` | pthreads + `clock_gettime`，文件 API 基本可移植 |
 
-粗算：**还剩 406 处 Win32 引用（见上面的分组）、10 个 Windows 链接库**；`src/platform/` 平台层已经立起来
-并接了一部分（§10.0.5），剩下的主要是 `config.c`/`logger.c` 的文件 IO 和 79 处 WinHTTP。所以"Linux/macOS
+粗算：**还剩 308 处 Win32 引用（见上面的分组）**；`src/platform/` 平台层已经立起来并接了一部分（§10.0.5），
+出网那一整块（79 处 WinHTTP）已经归零（§10.0.6），剩下的主要是 `config.c`/`util.c` 的文件 IO 和窗口/托盘/截图/
+输入那几个组。所以"Linux/macOS
 编译通过"不是加个 CI 就能得到的：得把上面这张表逐行换掉，CI 用矩阵守住每步。
 已经把 CI 建好、AWTK 的三平台构建固化、core 层加单测了，剩下的按下面的表逐模块推进，
 每完成一个就把对应平台加进 `app-*` job 的矩阵。
