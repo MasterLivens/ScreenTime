@@ -252,6 +252,42 @@ int StFileWriteAtomic(const char *pathUtf8, const void *data, int len)
     return 0;
 }
 
+int StFileAppend(const char *pathUtf8, const void *bytes, int len)
+{
+    WCHAR w[MAX_PATH * 2];
+    HANDLE h;
+    BOOL ok;
+    DWORD written = 0;
+    if (!bytes || len <= 0) return 0;
+    if (!U2W(pathUtf8, w, (int)(sizeof w / sizeof w[0]))) return 0;
+    /* OPEN_ALWAYS + FILE_APPEND_DATA：日志不存在就建，存在就接在后面。
+     * 日志保持可读属性（不藏）：用户要能直接打开它。 */
+    h = CreateFileW(w, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    ok = WriteFile(h, bytes, (DWORD)len, &written, NULL);
+    CloseHandle(h);
+    return ok && (int)written == len ? 1 : 0;
+}
+
+StMutex StMutexCreate(void)
+{
+    CRITICAL_SECTION *cs = (CRITICAL_SECTION *)malloc(sizeof *cs);
+    if (!cs) return NULL;
+    InitializeCriticalSection(cs);   /* never fails (it terminates the process on OOM) */
+    return (StMutex)cs;
+}
+
+void StMutexDestroy(StMutex m)
+{
+    if (!m) return;
+    DeleteCriticalSection((CRITICAL_SECTION *)m);
+    free(m);
+}
+
+void StMutexLock(StMutex m)   { if (m) EnterCriticalSection((CRITICAL_SECTION *)m); }
+void StMutexUnlock(StMutex m) { if (m) LeaveCriticalSection((CRITICAL_SECTION *)m); }
+
 int StFileDelete(const char *pathUtf8)
 {
     WCHAR w[MAX_PATH * 2];

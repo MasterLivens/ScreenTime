@@ -246,6 +246,39 @@ int StDirRemoveEmpty(const char *pathUtf8)
     return rmdir(pathUtf8) == 0 ? 1 : 0;
 }
 
+int StFileAppend(const char *pathUtf8, const void *bytes, int len)
+{
+    FILE *f;
+    size_t got;
+    if (!pathUtf8 || !bytes || len <= 0) return 0;
+    f = fopen(pathUtf8, "ab");
+    if (!f) return 0;
+    got = fwrite(bytes, 1, (size_t)len, f);
+    /* 先 fflush 再 fclose：崩溃日志最后几行才是最有用的。
+     * （不调 fsync —— 日志丢一两行比每条等硬盘划算） */
+    if (fflush(f) != 0) { fclose(f); return 0; }
+    fclose(f);
+    return (int)got == len ? 1 : 0;
+}
+
+StMutex StMutexCreate(void)
+{
+    pthread_mutex_t *m = (pthread_mutex_t *)calloc(1, sizeof *m);
+    if (!m) return NULL;
+    if (pthread_mutex_init(m, NULL) != 0) { free(m); return NULL; }
+    return (StMutex)m;
+}
+
+void StMutexDestroy(StMutex m)
+{
+    if (!m) return;
+    pthread_mutex_destroy((pthread_mutex_t *)m);
+    free(m);
+}
+
+void StMutexLock(StMutex m)   { if (m) pthread_mutex_lock((pthread_mutex_t *)m); }
+void StMutexUnlock(StMutex m) { if (m) pthread_mutex_unlock((pthread_mutex_t *)m); }
+
 int StFileDelete(const char *pathUtf8)
 {
     if (!pathUtf8) return 0;

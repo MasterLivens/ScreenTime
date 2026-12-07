@@ -250,8 +250,8 @@ P2a（接口 + 两套实现 + 单测）和 P2b（调用点迁移的一部分）�
 | `src/platform/win32/platform_win32.c` | Win32 实现（UTF-8↔UTF-16 只在这一层里） | `GetTickCount64`、`SHGetFolderPathW`、`Local\ScreenTimeSingleInstance` 互斥体、`_beginthreadex`、`RtlGetVersion` |
 | `src/platform/posix/platform_posix.c` | Linux + macOS 实现 | `CLOCK_MONOTONIC`、`getrandom`/`arc4random`/`/dev/urandom`、`XDG_DATA_HOME`（默认 `~/.local/share/screentime`）、`flock` 单实例、`pthread`；“私有文件”用 0700 / 0600 表达 Windows 的隐藏属性 |
 | `CMakeLists.txt` | `st_platform` 静态库，按 OS 选源文件 | app 和单测都链它；Windows 多链 `bcrypt/shell32/ole32`，POSIX 用 `Threads::Threads` |
-| `test/unit/platform_test.c` | 平台层自己的单测（~35 项） | 时间 / 随机数 / 环境变量 / 路径 / 文件往返 / 单实例两把锁 / 线程 join 与超时 / OS 字符串。scratch 目录用 CWD 相对路径 —— `build/` 是 gitignore 的，CI 的新 workspace 里不存在，写进去会假失败 |
-| 已改的调用点 | `main.c`（单实例、视觉线程、OS 版本日志、exe 路径）、`util.c`（exe 目录、建目录、日期戳）、`passwd.c`（随机数）、`media.c`（线程、`ST_FAKE_MEDIA*`、开关文件）、`vision.c`（读截图字节）、`ui_awtk.c`（模型列表线程） | 棘轮 421 → 406：crypto 组 2→0，paths/time/threads 组 224→211 |
+| `test/unit/platform_test.c` | 平台层自己的单测（~42 项） | 时间 / 随机数 / 环境变量 / 路径 / 文件往返与追加写 / 互斥锁 / 单实例两把锁 / 线程 join 与超时 / OS 字符串。scratch 目录用 CWD 相对路径 —— `build/` 是 gitignore 的，CI 的新 workspace 里不存在，写进去会假失败 |
+| 已改的调用点 | `main.c`（单实例、视觉线程、OS 版本日志、exe 路径）、`util.c`（exe 目录、建目录、日期戳）、`logger.c`（追加写 + 互斥锁）、`passwd.c`（随机数）、`media.c`（线程、`ST_FAKE_MEDIA*`、开关文件）、`vision.c`（读截图字节）、`ui_awtk.c`（模型列表线程） | 棘轮 421 → 396：crypto 组 2→0，paths/time/threads 组 224→201 |
 | `test/smoke.ps1` | 本地和 CI 共用的冒烟：沙箱目录里跑真 exe，查 `code=0x`、查启动标记、进程还活着才算过 | CI 里那段内联冒烟已换成调这个脚本，少一份会漂移的副本 |
 | `tools/win32_ratchet.ps1` | 棘轮口径改成下面两条硬规定 | 不改会被自己骗 |
 
@@ -269,14 +269,17 @@ P2a（接口 + 两套实现 + 单测）和 P2b（调用点迁移的一部分）�
 3. 手写编译脚本要跟着加平台源文件：`test/run_cfg_roundtrip.ps1` 编 `passwd.c`/`util.c`，没加
    `src/platform/win32/platform_win32.c` 就报 `undefined reference to StRandomBytes`。
 4. `passwd.c` 的 `BCryptGenRandom` 换成 `StRandomBytes()` 之后，crypto 组真的归零了（只剩 `src/platform/win32/` 里用）。
+5. **棘轮脚本里的路径分隔符**：排除 `src/core`、`src/platform` 用的是 `\src\core\` 这种写法，Linux 上
+   PowerShell 的 `FullName` 是 `/` 分隔，排除直接失效，ubuntu runner 数出 428、Windows 数出 406。
+   凡是写跨平台脚本，先 `Replace(\, /)` 再匹配。
 
-**验证过的**：单测 `检查 292 项，失败 0 项`；`cfgcompat` 一致；`cfg_roundtrip` 全绿；`test/smoke.ps1` 用
+**验证过的**：单测 `检查 299 项，失败 0 项`（Linux / macOS 上 CI 也跑过同一套，含平台层）；`cfgcompat` 一致；`cfg_roundtrip` 全绿；`test/smoke.ps1` 用
 `out/cmake_soft/ScreenTime.exe` 跑通（默认配置生成、视频检测线程、AWTK 界面、进入主循环，都正常，无 `code=0x`）。
 
-**P2 没做（P2c）**：`config.c`、`logger.c`、`util.c` 里的 `CreateFileW`/`ReadFile`/`GetFileAttributesW`/`FindFirstFileW`
-（剩下 211 处里的大头）。做法：`Config*` 的 path 参数从 `WCHAR*` 改成 UTF-8 `char*`，读写走
-`StFileRead`/`StFileWriteAtomicPrivate`，日志追加需要给平台层补一个 `StFileAppend`。有 `cfg_roundtrip`
-兜底，改起来有底 —— 这块**没做**，别以为 P2 已经完了。
+**P2 没做（P2c）**：`config.c`、`util.c` 里的 `CreateFileW`/`ReadFile`/`GetFileAttributesW`/`FindFirstFileW`
+（剩下 201 处里的大头）。做法：`Config*` 的 path 参数从 `WCHAR*` 改成 UTF-8 `char*`，读写走
+`StFileRead`/`StFileWriteAtomic`（`logger.c` 已经这么做了，可以照抄）。有 `cfg_roundtrip` 兜底，
+改起来有底 —— 这块**没做**，别以为 P2 已经完了。
 
 ---
 

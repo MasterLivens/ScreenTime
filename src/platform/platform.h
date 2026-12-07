@@ -70,6 +70,8 @@ int     StFileWriteAtomic(const char *pathUtf8, const void *data, int len);
 int     StFileDelete(const char *pathUtf8);
 int     StFileRename(const char *fromUtf8, const char *toUtf8);        /* 目标存在则覆盖 */
 int     StFileCopy(const char *fromUtf8, const char *toUtf8);
+/* 追加写（日志用）：文件不存在就创建 */
+int     StFileAppend(const char *pathUtf8, const void *bytes, int len);
 
 /* 递归建目录（相当于 mkdir -p）。已存在算成功。
  * 两种分隔符都认（调用者自己拼出来的路径可能混着 /）。 */
@@ -127,6 +129,15 @@ typedef struct {
 
 int  StSingleAcquire(StSingle *s, const char *nameUtf8);   /* 1=本次拿到，0=已经有实例在跑 */
 void StSingleRelease(StSingle *s);
+
+/* ---------------- 互斥锁 ----------------
+ * 目前只有日志文件需要它（多个线程往同一个文件写）。
+ * 不是可重入锁：一个调用点锁一次，别套着用。 */
+typedef void *StMutex;
+StMutex StMutexCreate(void);
+void    StMutexDestroy(StMutex m);
+void    StMutexLock(StMutex m);
+void    StMutexUnlock(StMutex m);
 
 /* ---------------- 线程 ----------------
  * 产品的后台线程都是"跑一个函数、退出时要能等它一下"。

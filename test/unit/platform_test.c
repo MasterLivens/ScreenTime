@@ -258,6 +258,32 @@ static void TestFsRoundtrip(void)
         TT_OK(!StFileExists(tmp), "临时文件已被改名带走（不留 .sttmp）");
     }
 
+    /* 追加写（日志用）：不存在就建，存在就接在后面，按字节算 */
+    {
+        char ap[700];
+        StPathJoin(TROOT, "append.log", ap, (int)sizeof ap);
+        StFileDelete(ap);
+        TT_OK(!StFileExists(ap), "追加写之前文件不存在");
+        TT_OK(StFileAppend(ap, "aaa", 3), "第一次追加写成功（文件自动创建）");
+        TT_OK(StFileAppend(ap, "bbb", 3), "第二次追加写成功");
+        ReadAllTxt(ap, buf, (int)sizeof buf);
+        TT_EQS(buf, "aaabbb", "追加是接在后面，不是覆盖");
+        TT_OK(!StFileAppend(ap, NULL, 3), "空数据不算成功");
+        StFileDelete(ap);
+    }
+
+    /* 互斥锁：日志那种“多个线程写同一个文件”用它 */
+    {
+        StMutex m = StMutexCreate();
+        TT_OK(m != NULL, "互斥锁创建成功");
+        StMutexLock(m);
+        StMutexUnlock(m);
+        StMutexLock(m);
+        StMutexUnlock(m);
+        TT_OK(1, "两轮加锁/解锁没崩（不是可重入锁，别套着写）");
+        StMutexDestroy(m);
+    }
+
     /* 改名（覆盖已存在的目标） */
     WriteTxt(f2, "beta");
     TT_OK(WriteTxt(f3, "gamma"), "第三个文件写好");

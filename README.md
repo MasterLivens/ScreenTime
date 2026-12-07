@@ -830,7 +830,7 @@ git add -A; git commit -m "..."  # 提交
 改错又最难手工验证的逻辑：会话计时状态机（空闲/观影/warn/锁屏）、惩罚规则（提前解锁扣时 /
 密码错误加罚时）、模型列表 JSON 解析、颜色令牌 + WCAG 对比度，以及 P3 加进来的 SHA-256 / HMAC / PBKDF2 / AES-256-CBC
 和 `config.dat` 容器（金样由 `tools\goldencfg.py` 独立生成，见 §4.3）。P2 又加进 `src\platform\` 平台层
-（见 §10.0.5）。现在 292 项断言，三平台都能编：
+（见 §10.0.5）。现在 299 项断言，三平台都能编：
 
 ```powershell
 # Windows（gcc，不依赖 AWTK）
@@ -856,8 +856,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\win32_ratchet.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\win32_ratchet.ps1 -Update
 ```
 
-当前基线 `docs\porting\win32-baseline.txt = 406`（注释剔掉后数，按工作包分组统计：窗口/托盘 53、
-路径/线程 211、**加密 0**（P3 从 25 降到 2，P2 把 `passwd.c` 取随机数换成 `StRandomBytes()` 后归零）、
+当前基线 `docs\porting\win32-baseline.txt = 396`（注释剔掉后数，按工作包分组统计：窗口/托盘 53、
+路径/线程 201、**加密 0**（P3 从 25 降到 2，P2 把 `passwd.c` 取随机数换成 `StRandomBytes()` 后归零）、
 HTTP 79、截屏 5、输入/锁屏 12、媒体 11、其他 35）。之前粗算的“255 处
 Win32 调用点”是另一个口径（只数调用），两个数字不必对齐，**棘轮只看趋势：只准降不准升**。
 
@@ -872,10 +872,11 @@ Win32 调用点”是另一个口径（只数调用），两个数字不必对�
 | `test\smoke.ps1` | 本地和 CI 共用的冒烟：沙箱目录里跑真 exe，查崩溃标记 `code=0x` + 启动标记 + 进程还活着 |
 
 已改接的调用点：`main.c`（单实例、线程、OS 版本日志、exe 路径）、`util.c`（exe 目录 / 建目录 / 日期戳）、
-`passwd.c`（随机数）、`media.c`（线程、环境变量、开关文件）、`vision.c`（读截图字节）、`ui_awtk.c`（模型列表线程）。
+`logger.c`（`StFileAppend` 追加写 + `StMutex`，日志目录是 UTF-8 路径）、`passwd.c`（随机数）、
+`media.c`（线程、环境变量、开关文件）、`vision.c`（读截图字节）、`ui_awtk.c`（模型列表线程）。
 
-**没做（P2c）**：`config.c` / `logger.c` / `util.c` 里的 `CreateFileW`/`ReadFile`/`GetFileAttributesW`/`FindFirstFileW`
-（就是剩下 211 处里的大头）。
+**没做（P2c）**：`config.c` / `util.c` 里的 `CreateFileW`/`ReadFile`/`GetFileAttributesW`/`FindFirstFileW`
+（剩下 201 处里的大头）。
 
 两个要记着的点：（1）`src\platform\` 不计入棘轮总数（它就是允许写 OS 代码的地方），但接口头受硬检查 ——
 `platform.h` 里出现 `windows.h`/`unistd.h`/`HANDLE`/`DWORD` 这类东西直接失败，否则把 OS 类型漏进接口只有到
