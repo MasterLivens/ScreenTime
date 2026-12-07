@@ -421,6 +421,27 @@ portal 能部分绕，但代价是把锁屏强度降成"用户每次同意"。�
    这样"获取模型列表""识别"两条路在 Linux runner 上也能测。
 4. 换掉 `vision.c`/`models.c` 的 WinHTTP 调用点，棘轮 http 组 79 → 0，再重跑 `cfg_roundtrip` 那类产品路径测试。
 
-**要用户定的**：A/B/C 选哪个；以及要不要保留 WinHTTP 双实现（建议不保留，理由同上）。
+**已定：B**（vendor mbedTLS，静态，三平台一份；不保留 WinHTTP 双实现）。2026-12-07 定。
+注意一点：2.28 已经 EOL，vendor 的是 **3.6.8（3.6 LTS）**。
+
+### 7.1 P3b 做到哪了
+
+| 东西 | 状态 |
+|---|---|
+| `third_party/mbedtls`（3.6.8，SHA-256 见 `VENDORED.md`） | 已 vendor。删的都不参与编译；`framework/CMakeLists.txt` **必须留**（3.6 会 `add_subdirectory(framework)`） |
+| `cmake/mbedtls.cmake` | 开关只写一份，根 CMake 和 `test/unit/CMakeLists.txt` 都 include（CI 单独 configure `test/unit`，两边不一致就会一边编一边不编） |
+| `test/unit/tls_test.c` | 回环真握手 + ping/pong；两个反例：没 CA 必须拒、域名不对必须拒。自签名证书到 2126 年过期 |
+| `src/core/http.{c,h}` | 已写完：URL 解析、Host 头、相对 Location、请求拼装、响应增量解析（Content-Length / chunked / 读到 EOF）、跳转策略 |
+| `test/unit/http_test.c` | 130 项左右断言，覆盖"一次喂 1 字节""两个不一样的 Content-Length 必须断""头值带 CR/LF 必须拒""chunked 的扩展/trailer/缺终止块" |
+| 平台层 `StHttp*`（socket + TLS，用 `mbedtls_net_*`） | **没做** |
+| `tools/fakeapi.py` 假服务器 + 换掉 `vision.c`/`models.c` 的 WinHTTP | **没做**（棘轮 http 组还是 79） |
+
+`src/core/http.c` 写的时候被单测抓到四个真错，值得记着：
+
+1. 状态行找空格从下标 9 开始，而 `"HTTP/1.1 "` 的空格在下标 8 → 所有响应状态码都是 0。
+2. 一次喂进来的字节里常常已经带着 body：把 `accLen` 砍到头部结束处就把 body 丢了。
+3. chunked 会被切在任意字节上（半个 CRLF、半个块），没吃完的尾巴必须存下来下次接上；
+   反过来，头部解析完不清 `acc` 就会把头部当 chunk 数据再解析一遍。
+4. `NormalizePath` 边读边写会把 `/` 吃掉（`http://h` + `/v2/x` → `http://hv2/x`）；先记段再重铺。
 
 顺带一提：产品默认配置是局域网明文 HTTP（`http://192.168.x.x:8177/v1`），所以 A 的过渡方案在**只用局域网**的场景下其实够；但只要用户填公网端点，就必须 B/C。

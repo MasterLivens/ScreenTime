@@ -6,6 +6,7 @@ void ModelListTestsRun(void);
 void TokensTestsRun(void);
 void CryptoTestsRun(void);
 void BlobTestsRun(void);
+void HttpTestsRun(void);
 void PlatformTestsRun(void);
 #ifdef ST_HAVE_TLS_TESTS
 void TlsTests_Run(void);
@@ -13,7 +14,7 @@ void TlsTests_Run(void);
 
 int main(void) {
   printf("=================================\n");
-  printf("ScreenTime core + platform 单测（src/core + src/platform，跨平台）\n");
+  printf("ScreenTime core + platform 鍗曟祴锛坰rc/core + src/platform锛岃法骞冲彴锛塡n");
   printf("=================================\n");
   SessionTestsRun();
   PolicyTestsRun();
@@ -21,6 +22,7 @@ int main(void) {
   TokensTestsRun();
   CryptoTestsRun();
   BlobTestsRun();
+  HttpTestsRun();
   PlatformTestsRun();
 #ifdef ST_HAVE_TLS_TESTS
   TlsTests_Run();

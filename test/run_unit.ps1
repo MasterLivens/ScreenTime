@@ -29,6 +29,7 @@ $sources = @(
     'src/core/tokens.c',
     'src/core/crypto.c',
     'src/core/blob.c',
+    'src/core/http.c',
     'src/platform/win32/platform_win32.c',
     'test/unit/tinytest.c',
     'test/unit/main.c',
@@ -38,6 +39,7 @@ $sources = @(
     'test/unit/tokens_test.c',
     'test/unit/crypto_test.c',
     'test/unit/blob_test.c',
+    'test/unit/http_test.c',
     'test/unit/platform_test.c'
 )
 

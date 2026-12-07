@@ -829,8 +829,10 @@ git add -A; git commit -m "..."  # 提交
 `src\core\` 是从界面里拆出来的**无平台依赖层**（不含 `windows.h`、不含 AWTK），里面是四块最容易
 改错又最难手工验证的逻辑：会话计时状态机（空闲/观影/warn/锁屏）、惩罚规则（提前解锁扣时 /
 密码错误加罚时）、模型列表 JSON 解析、颜色令牌 + WCAG 对比度，以及 P3 加进来的 SHA-256 / HMAC / PBKDF2 / AES-256-CBC
-和 `config.dat` 容器（金样由 `tools\goldencfg.py` 独立生成，见 §4.3）。P2 又加进 `src\platform\` 平台层
-（见 §10.0.5）。现在 299 项断言，三平台都能编：
+和 `config.dat` 容器（金样由 `tools\goldencfg.py` 独立生成，见 §4.3），加 `core\http.c`（HTTP/1.1
+分帧 + 头部校验 + 跳转，P3b）。P2 又加进 `src\platform\` 平台层
+（见 §10.0.5）。`http_test.c` 是 HTTP 分帧/头校验/跳转（P3b）。现在 429 项断言（走 CMake/ctest 还会多
+7 项 TLS 握手），三平台都能编：
 
 ```powershell
 # Windows（gcc，不依赖 AWTK）

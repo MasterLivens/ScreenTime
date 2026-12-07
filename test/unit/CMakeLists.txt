@@ -34,6 +34,7 @@ add_executable(st_core_tests
   tokens_test.c
   crypto_test.c
   blob_test.c
+  http_test.c
   platform_test.c
 )
 
@@ -50,6 +51,7 @@ else()
     ${ST_ROOT}/src/core/tokens.c
     ${ST_ROOT}/src/core/crypto.c
     ${ST_ROOT}/src/core/blob.c
+    ${ST_ROOT}/src/core/http.c
   )
   target_include_directories(st_core_tests PRIVATE ${ST_ROOT}/src)
   if (NOT MSVC)
