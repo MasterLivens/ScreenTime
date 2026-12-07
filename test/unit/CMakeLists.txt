@@ -78,6 +78,18 @@ else()
   target_include_directories(st_core_tests PRIVATE ${ST_ROOT}/src)
 endif()
 
+# TLS test (P3b): needs the vendored mbed TLS. Configured the same way as the
+# root project via cmake/mbedtls.cmake, because this directory is also
+# configured standalone by the CI core-tests job.
+option(ST_WITH_MBEDTLS "link the vendored mbed TLS and run the TLS test" ON)
+if (ST_WITH_MBEDTLS)
+  set(MBEDTLS_SRC_DIR ${ST_ROOT}/third_party/mbedtls)
+  include(${ST_ROOT}/cmake/mbedtls.cmake)
+  target_sources(st_core_tests PRIVATE tls_test.c)
+  target_compile_definitions(st_core_tests PRIVATE ST_HAVE_TLS_TESTS)
+  target_link_libraries(st_core_tests st_tls)
+endif()
+
 if (MSVC)
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 endif()

@@ -36,6 +36,7 @@ set_property(CACHE ST_AWTK_BACKEND PROPERTY STRINGS gl soft)
 option(ST_BUILD_TESTS   "build the src/core unit tests"            ON)
 option(ST_BUILD_APP     "build the ScreenTime app (Windows only)"  ${WIN32})
 option(ST_BUILD_PREVIEW "build the UI preview shell (dev tool)"    ${WIN32})
+option(ST_WITH_MBEDTLS  "vendor mbed TLS for portable HTTPS (P3b)"  ON)
 
 # ---------------------------------------------------------------------------
 # common compile settings
@@ -85,6 +86,15 @@ else()
   set(THREADS_PREFER_PTHREAD_FLAG ON)
   find_package(Threads REQUIRED)
   target_link_libraries(st_platform PUBLIC Threads::Threads)
+endif()
+
+# ---------------------------------------------------------------------------
+# st_tls: vendored mbed TLS (P3b). Same include from test/unit (the CI
+# core-tests job configures that directory standalone).
+# ---------------------------------------------------------------------------
+if (ST_WITH_MBEDTLS)
+  set(MBEDTLS_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mbedtls)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/mbedtls.cmake)
 endif()
 
 # ---------------------------------------------------------------------------
