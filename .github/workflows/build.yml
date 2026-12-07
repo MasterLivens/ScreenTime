@@ -147,6 +147,9 @@ jobs:
           }
           cmake --build build/unit-tests
           ctest --test-dir build/unit-tests --output-on-failure
+          # shell: pwsh only propagates the LAST command's exit code, so check each one;
+          # otherwise a failing cmake/ctest in the middle is masked by a later success.
+          if ($LASTEXITCODE -ne 0) { Write-Host "##[error]ctest failed (exit $LASTEXITCODE)"; exit 1 }
 
       - name: Win32 reference ratchet (must not grow)
         shell: pwsh
@@ -232,8 +235,11 @@ jobs:
           #   * run_cfg_roundtrip.ps1 drives the real product path (ConfigSave/ConfigLoad/
           #     PwVerify) and checks every field survives plus corrupt files are rejected.
           ctest --test-dir build/cmake_gl --output-on-failure
+          if ($LASTEXITCODE -ne 0) { Write-Host "##[error]ctest failed (exit $LASTEXITCODE)"; exit 1 }
           ./test/run_cfgcompat.ps1
+          if ($LASTEXITCODE -ne 0) { Write-Host "##[error]cfgcompat failed (exit $LASTEXITCODE)"; exit 1 }
           ./test/run_cfg_roundtrip.ps1
+          if ($LASTEXITCODE -ne 0) { Write-Host "##[error]cfg_roundtrip failed (exit $LASTEXITCODE)"; exit 1 }
 
       - name: Smoke test (best effort; runner has no interactive desktop)
         continue-on-error: true
