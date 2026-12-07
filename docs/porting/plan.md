@@ -393,3 +393,34 @@ portal 能部分绕，但代价是把锁屏强度降成"用户每次同意"。�
 - Linux 目标发行版里是否包含 Debian 12 / Fedora（影响 deb/rpm 与 Pulse/PipeWire 取舍）；
 - GNOME 上的 B1（系统锁兜底）能不能接受；不想接受的话，GNOME 只能走 X11 会话；
 - macOS 要不要继续（不做锁屏就只能当"计时+提醒"工具，卖相一般）。
+
+---
+
+## 7. P3b：WinHTTP 换成可移植 HTTP/HTTPS（没开工，先定方案）
+
+现在是 79 处 WinHTTP（`vision.c` 31 + `models.c` 29 + 别的），Linux/macOS 上就是编不过的第二道墙
+（第一道 `config.c`/`util.c` 的文件 API 已经不多，见 §3.7）。
+
+三个走法：
+
+| 方案 | 好处 | 代价 |
+|---|---|---|
+| A. 用 AWTK 自带的 `third_party/awtk/3rd/mbedtls`（2.25.0） | 仓库里已经有了，零新增依赖，静态链，三平台同一份实现 | 2.25.0 是 2020 年的版本：没有 TLS 1.3，已知 CVE 若干。连 api.openai.com 这类公网端点有风险（握手被拒 / 安全审计过不了） |
+| B. 自己 vendor 一份 mbedTLS 2.28 LTS（或 3.6）到 `third_party/mbedtls`，静态链 | 还是零外部 DLL、三平台同一份实现；TLS 版本与现代端点都够用 | 仓库多 ~10 MB 源码，编译时间 +30~60s（CI 里一次性） |
+| C. libcurl（Linux/macOS 用系统的，Windows 带 `libcurl.dll`） | 最省事，TLS 后端交给系统（macOS 走 Secure Transport） | 多一个运行时依赖：deb 要 Depends、AppImage 要 bundle、Windows 安装器多两个 DLL；三平台行为差异（证书、代理、超时语义）会变成"Windows 能连 Linux 连不上"这种最难查的 bug |
+
+**建议 B**，理由跟 P3 换掉 CNG 一样：只有一份实现，才敢声称跨平台；并且 `config.dat` 那种"字节级兼容"的教训是——两套实现一定会在边界上不一样。A 可以当过渡（先跑通再说），但不适合对外 API。
+
+拆法（照 P0/P3 的老路子）：
+
+1. `src/core/http.{c,h}`：纯 URL 解析（scheme/host/port/path/query）、请求构造、chunked/Content-Length
+   响应解析、JSON 边界切割、超时/重定向策略。**全标准单测**（含畸形输入不崩）。
+2. `src/platform/` 加 socket + TLS 会话（`StHttpOpen/Send/Recv/Close`），Win32 用 Winsock，POSIX 用 bsd socket，
+   TLS 都走同一份 mbedTLS。
+3. 本地假服务器测试（`tools/fakeapi.py`：`/v1/models` 与 `/v1/chat/completions`），CI 里跑，不依赖外网；
+   这样"获取模型列表""识别"两条路在 Linux runner 上也能测。
+4. 换掉 `vision.c`/`models.c` 的 WinHTTP 调用点，棘轮 http 组 79 → 0，再重跑 `cfg_roundtrip` 那类产品路径测试。
+
+**要用户定的**：A/B/C 选哪个；以及要不要保留 WinHTTP 双实现（建议不保留，理由同上）。
+
+顺带一提：产品默认配置是局域网明文 HTTP（`http://192.168.x.x:8177/v1`），所以 A 的过渡方案在**只用局域网**的场景下其实够；但只要用户填公网端点，就必须 B/C。
