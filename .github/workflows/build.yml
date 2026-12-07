@@ -240,6 +240,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host "##[error]cfgcompat failed (exit $LASTEXITCODE)"; exit 1 }
           ./test/run_cfg_roundtrip.ps1
           if ($LASTEXITCODE -ne 0) { Write-Host "##[error]cfg_roundtrip failed (exit $LASTEXITCODE)"; exit 1 }
+          # migrating a legacy plaintext config.ini must not swap the parent password
+          # for the built-in default (order bug: ConfigSave clears the plaintext before
+          # the hash is derived). Pinned by test/integration/ini_migrate.c.
+          ./test/run_ini_migrate.ps1
+          if ($LASTEXITCODE -ne 0) { Write-Host "##[error]ini_migrate failed (exit $LASTEXITCODE)"; exit 1 }
 
       # 坑：step 名里出现 ": " 会让 workflow 文件解析失败，GitHub 生成一个
       # "没有 job 的 failure run"（看 API 像 0 个 job），本地看不出来。

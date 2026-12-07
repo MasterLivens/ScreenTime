@@ -36,6 +36,7 @@ set_property(CACHE ST_AWTK_BACKEND PROPERTY STRINGS gl soft)
 option(ST_BUILD_TESTS   "build the src/core unit tests"            ON)
 option(ST_BUILD_APP     "build the ScreenTime app (Windows only)"  ${WIN32})
 option(ST_BUILD_PREVIEW "build the UI preview shell (dev tool)"    ${WIN32})
+option(ST_CLICKDEBUG "log AWTK click hit-testing (diagnostic builds only)" OFF)
 option(ST_WITH_MBEDTLS  "vendor mbed TLS for portable HTTPS (P3b)"  ON)
 
 # ---------------------------------------------------------------------------
@@ -189,7 +190,11 @@ function(st_configure_app_targets)
   add_executable(screentime WIN32 ${_appSources})
   target_include_directories(screentime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${AWTK_INCLUDE_DIRS})
   target_compile_definitions(screentime PRIVATE ${_appDefs})
-  target_link_libraries(screentime PRIVATE ${_appLibs})
+  if(ST_CLICKDEBUG)
+  target_compile_definitions(screentime PRIVATE ST_CLICKDEBUG)
+endif()
+
+target_link_libraries(screentime PRIVATE ${_appLibs})
   if (MINGW)
     # Same as the legacy path: static MinGW runtime, awtk.dll stays dynamic.
     target_link_options(screentime PRIVATE -static)

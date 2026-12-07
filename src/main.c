@@ -470,13 +470,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nS
         StringCchCatW(g_configPath, MAX_PATH, L"\\config.dat");
     }
 
-    /* 配置：加密文件 config.dat 优先；读到老版明文 config.ini 时立刻迁移成加密存储 */
-    {
-        int src = ConfigLoad(&g_cfg, g_configPath);
-        g_cfgLoadSrc = src;
-        if (src == 2) ConfigSave(&g_cfg, g_configPath);
-    }
-    ConfigFinalizePassword(&g_cfg, g_configPath);
+    /* 配置：加密文件 config.dat 优先；读到老版明文 config.ini 时立刻迁移成加密存储。
+       迁移顺序在 ConfigLoadMigrate 里（只有一份，被 ini_migrate 集成测试钉住）。 */
+    g_cfgLoadSrc = ConfigLoadMigrate(&g_cfg, g_configPath);
 
     if (g_cfg.block_hotkeys) HooksSetBlockHotkeys(1);
     else                     HooksSetBlockHotkeys(0);

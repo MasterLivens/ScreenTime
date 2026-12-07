@@ -354,6 +354,25 @@ int ConfigSave(Config *c, const WCHAR *path)
     return ok;
 }
 
+/* 见 config.h 的说明：加载配置只走这一条路，顺序在这里只有一份。 */
+int ConfigLoadMigrate(Config *c, const WCHAR *path)
+{
+    int src;
+    if (!c || !path) return 0;
+    src = ConfigLoad(c, path);
+    if (src <= 0) return src;
+
+    /* 先 Finalize：可能要从内存里的明文口令生成哈希（它自己会保存一次）。
+       ConfigSave 会把明文口令清零，所以它必须先跑完，否则哈希永远生成不出来。 */
+    /* 先 Finalize：可能要从内存里的明文口令生成哈希（它自己会保存一次）。
+       ConfigSave 会把明文口令清零，所以它必须先跑完，否则哈希永远生成不出来。 */
+    ConfigFinalizePassword(c, path);
+
+    /* 读的是老 ini 时（它已被改名成 .ini.bak），必须确保落到 config.dat */
+    if (src == 2) ConfigSave(c, path);
+    return src;
+}
+
 int ConfigSaveDefault(const Config *c, const WCHAR *path)
 {
     Config tmp;

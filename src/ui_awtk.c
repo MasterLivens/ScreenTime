@@ -210,6 +210,21 @@ static ret_t OnUnlockClick(void* ctx, event_t* e);
 static ret_t OnEditKey(void* ctx, event_t* e);
 static ret_t OnWinKey(void* ctx, event_t* e);
 static ret_t OnPagePointerDown(void* ctx, event_t* e);
+/* 这次点击落点是不是落在可聚焦控件（按钮、输入框）上？是的话就别去动焦点：
+   AWTK 的 button 收到 EVT_BLUR 会清掉 pressed，点击就发不出 CLICK 了。
+   （家长设置页/锁屏页的按钮"点了没反应"就是这么来的。） */
+static int PointerHitIsFocusable(event_t* e) {
+  widget_t* pg = WIDGET(e->target);
+  pointer_event_t* pe = pointer_event_cast(e);
+  widget_t* hit;
+  if (pg == NULL || pe == NULL || pg->children == NULL) return 0;
+  hit = widget_find_target(pg, pe->x, pe->y);
+  return (hit != NULL && widget_is_focusable(hit)) ? 1 : 0;
+}
+
+#ifdef ST_CLICKDEBUG
+static ret_t DbgPointer(void* ctx, event_t* e);
+#endif
 static ret_t OnTimer(const timer_info_t* info);
 
 /* ---------------- 小工具 ---------------- */
@@ -738,8 +753,11 @@ static void BuildParentPage(void) {
   /* {component.search-input}：整宽胶囊输入框 */
   g_pEdit = MakeEdit(p, MARGIN, 108, STATUS_W - 2 * MARGIN, 40, T_BODY, 0);
   widget_on(g_pEdit, EVT_KEY_DOWN, OnEditKey, NULL);
-  /* 点页面空白处也要把焦点拉回密码框（AWTK 会因点到非焦点控件而清掉焦点） */
-  widget_on(p, EVT_POINTER_DOWN, OnPagePointerDown, g_pEdit);
+  /* 点页面空白处也要把焦点拉回密码框（AWTK 会因点到非焦点控件而清掉焦点）。
+     注意必须挂在 POINTER_UP 上，不能挂 POINTER_DOWN：AWTK 的 button 在 EVT_BLUR 里会把
+     pressed 清掉，DOWN 阶段抢焦点等于把这一次点击作废（UP 时 pressed=0 -> 不发 CLICK），
+     现象就是"确定/解锁按钮点了没反应"。挂在 UP 上时按钮的 CLICK 已经派发完了。 */
+  widget_on(p, EVT_POINTER_UP, OnPagePointerDown, g_pEdit);
 
   /* 错误只用文字色，不做底色（EXT 令牌，DESIGN.md 里错误态是 Known Gap） */
   g_pErr = MakeLabel(p, MARGIN, 154, STATUS_W - 2 * MARGIN, 20, T_CAPTION, PAL.errorOnLight);
@@ -753,6 +771,12 @@ static void BuildParentPage(void) {
   }
   widget_on(g_pOk,     EVT_CLICK, OnParentOk,     NULL);
   widget_on(g_pCancel, EVT_CLICK, OnParentCancel, NULL);
+#ifdef ST_CLICKDEBUG
+  widget_on(g_pOk,     EVT_POINTER_DOWN,       DbgPointer, (void*)(INT_PTR)0);
+  widget_on(g_pOk,     EVT_POINTER_UP,         DbgPointer, (void*)(INT_PTR)1);
+  widget_on(g_pOk,     EVT_POINTER_DOWN_ABORT, DbgPointer, (void*)(INT_PTR)3);
+  widget_on(g_pCancel, EVT_POINTER_DOWN,       DbgPointer, (void*)(INT_PTR)2);
+#endif
 }
 
 static void BuildLockPage(void) {
@@ -776,8 +800,9 @@ static void BuildLockPage(void) {
 
   widget_on(g_lEdit, EVT_KEY_DOWN, OnEditKey, NULL);
   widget_on(g_lBtn,  EVT_CLICK,    OnUnlockClick, NULL);
-  /* 锁屏时点任何地方都保持密码框焦点，否则用户点一下屏幕就再也输不进密码 */
-  widget_on(p, EVT_POINTER_DOWN, OnPagePointerDown, g_lEdit);
+  /* 锁屏时点任何地方都保持密码框焦点，否则用户点一下屏幕就再也输不进密码。
+     同样必须挂 POINTER_UP（原因见家长设置页那段注释）。 */
+  widget_on(p, EVT_POINTER_UP, OnPagePointerDown, g_lEdit);
 }
 
 /* ---------------- 设置页（AWTK 表单） ---------------- */
@@ -2063,6 +2088,7 @@ static void SubmitPassword(void) {
                           StPolicyWrongPenaltyEndMs(g_lockEndTick, g_cfg.wrong_penalty_seconds));
     StringCchPrintfW(g_hint, 256, L"密码错误（第 %ld 次），休息时间增加 %d 秒",
                      n, g_cfg.wrong_penalty_seconds);
+    FocusEdit(g_lEdit);                 /* 点按钮解锁失败的场合，焦点要能接着输密码 */
     LogEventW(L"解锁密码错误，累计错误 %ld 次", n);
     g_bad = 1;
     MessageBeep(MB_ICONWARNING);
@@ -2092,6 +2118,9 @@ static ret_t OnParentClick(void* ctx, event_t* e) {
 
 static ret_t OnParentOk(void* ctx, event_t* e) {
   (void)ctx; (void)e;
+#ifdef ST_CLICKDEBUG
+  LogEventW(L"[clickdbg] OnParentOk 收到点击（按钮真的被点到了）");
+#endif
   ParentTry();
   return RET_OK;
 }
@@ -2109,11 +2138,64 @@ static ret_t OnUnlockClick(void* ctx, event_t* e) {
   return RET_OK;
 }
 
+#ifdef ST_CLICKDEBUG
+static ret_t DbgPointer(void* ctx, event_t* e) {
+  /* 只对 pointer 事件取 pointer_event_t 的字段：给非 pointer 事件做转换会读到结构外面
+     （诊断工具自己崩过一次，别再踩）。 */
+  widget_t* w = WIDGET(e->target);
+  button_t* b = BUTTON(w);
+  int x = -1, y = -1, pressedIn = -1, isPtr = 0;
+  if (e->type == EVT_POINTER_DOWN || e->type == EVT_POINTER_UP ||
+      e->type == EVT_POINTER_DOWN_ABORT || e->type == EVT_POINTER_MOVE) {
+    pointer_event_t* pe = (pointer_event_t*)e;
+    x = (int)pe->x;
+    y = (int)pe->y;
+    pressedIn = (int)pe->pressed;
+    isPtr = 1;
+  }
+  LogEventW(L"[clickdbg] btn#%ld evt=%d self=%p pt=%d,%d pressed_in=%d btn.pressed=%d focused=%d point_in=%d",
+            (long)(INT_PTR)ctx, (int)e->type, (void*)w, x, y, pressedIn,
+            b ? (int)b->pressed : -1, (int)w->focused,
+            (isPtr && b != NULL) ? (int)widget_is_point_in(w, x, y, FALSE) : -1);
+  return RET_OK;
+}
+#endif
+
 /* 页面空白处被点击：把输入焦点还回该页面的密码框 */
 static ret_t OnPagePointerDown(void* ctx, event_t* e) {
   widget_t* edit = (widget_t*)ctx;
+#ifndef ST_CLICKDEBUG
   (void)e;
-  if (edit != NULL && !edit->focused) FocusEdit(edit);
+#endif
+#ifdef ST_CLICKDEBUG
+  /* 只在 -DST_CLICKDEBUG=ON 的诊断构建里编进来：把"点到哪、这个位置上层是谁"打出来。
+     AWTK 的命中测试是按 z 序取最上面的子控件，谁在最上面谁收事件，出问题时靠猜没用。 */
+  {
+    pointer_event_t* pe = pointer_event_cast(e);
+    widget_t* pg = (widget_t*)e->target;
+    int i, n;
+    if (pe != NULL && pg != NULL && pg->children != NULL) {
+      n = pg->children->size;
+      {
+        widget_t* hit = widget_find_target(pg, pe->x, pe->y);
+        LogEventW(L"[clickdbg] page=%hs point=%d,%d children=%d grab=%d hit=%hs hitrect=%d,%d %dx%d",
+                  pg->name ? pg->name : "?", (int)pe->x, (int)pe->y, n,
+                  pg->grab_widget != NULL,
+                  (hit != NULL && hit->name) ? hit->name : "NULL/unnamed",
+                  hit != NULL ? hit->x : 0, hit != NULL ? hit->y : 0,
+                  hit != NULL ? hit->w : 0, hit != NULL ? hit->h : 0);
+      }
+      for (i = 0; i < n; i++) {
+        widget_t* c = (widget_t*)pg->children->elms[i];
+        if (c == NULL) continue;
+        LogEventW(L"[clickdbg]   child[%02d] rect=%d,%d %dx%d visible=%d enable=%d sensitive=%d",
+                  i, c->x, c->y, c->w, c->h,
+                  (int)c->visible, (int)c->enable, (int)c->sensitive);
+      }
+    }
+  }
+#endif
+  if (edit != NULL && !edit->focused && !PointerHitIsFocusable(e)) FocusEdit(edit);
   return RET_OK;
 }
 
@@ -2275,7 +2357,9 @@ static ret_t OnTimer(const timer_info_t* info) {
       if ((g_topCnt & 3) == 1 && g_sdlWnd) ForceForeground();
       /* 点到非焦点控件后 AWTK 会把焦点清掉，锁屏期间必须一直把焦点按在密码框上，
          否则用户点一下屏幕就再也输不进密码。 */
-      if (g_lEdit != NULL && !g_lEdit->focused) FocusEdit(g_lEdit);
+      /* 但焦点在「解锁」按钮上时（用户正点着它）不能抢：抢了就把那次点击废了 */
+      if (g_lEdit != NULL && !g_lEdit->focused &&
+          (g_lBtn == NULL || !WIDGET(g_lBtn)->focused)) FocusEdit(g_lEdit);
       RefreshLock();
     }
   } else {

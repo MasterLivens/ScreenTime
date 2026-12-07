@@ -426,6 +426,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\make_installer.p
 进入设置界面时窗口会临时放大；取消/保存后自动缩回右下角的状态窗口，尺寸不会“带回去”。
 锁屏触发时如果正停在设置界面，会自动退出设置界面再锁屏。
 
+### 4.2.5 加载配置只能走 `ConfigLoadMigrate`（顺序错过一次，家长密码会被顶掉）
+
+`ConfigSave` 成功后会把内存里的明文口令 `SecureZeroMemory`（明文不许进文件）。所以老版明文
+`config.ini` 迁移成加密 `config.dat` 时，**必须先生成哈希再保存**；以前是 `ConfigLoad → ConfigSave
+→ ConfigFinalizePassword`，保存把明文口令清了，哈希永远生成不出来，`ConfigFinalizePassword`
+接着以为"第一次运行"，把口令换成内置默认 `12345678` —— 用户的家长密码就这么被顶掉。
+现在这条顺序只有一份：`ConfigLoadMigrate`（`src/config.c`），`main.c` 和测试都调它。
+钉住它的测试：`test/run_ini_migrate.ps1`（造一份带 `password = hunter2` 的老 ini → 迁移 →
+断言 `hunter2` 验通、`12345678` 验不通、老 ini 改名成 `.ini.bak`、`config.dat` 仍是隐藏文件），
+已进 CI 的 app(windows) job。
+
 ### 4.3 config.dat 的加解密（P3：自己实现，不用 CNG / 不用 OpenSSL）
 
 `config.dat` 是一个**固定字节格式**的密封容器，格式已经冻结，改一个字节老用户的配置和家长密码就全废：
@@ -698,6 +709,20 @@ legacy\build.ps1      AWTK 之前那版（纯 Win32 窗口 + 无 AWTK 依赖）�
   `((window_manager_default_t*)window_manager())->native_window`（没有 `native_window()` 函数）。
 * **隐藏页面会吞鼠标事件**：`widget_find_target_default()` 只检查 `sensitive/enable`，不看 `visible`
   （而且子控件是**倒序**遍历，最后创建的页面最先命中）。多页面重叠时，非当前页必须 `widget_set_sensitive(p, FALSE)`。
+
+* **点按钮"没反应"的头号原因：DOWN 阶段有人抢焦点**。AWTK 的 `button` 在 `EVT_BLUR`（还有
+  `EVT_POINTER_DOWN_ABORT`）里会调 `button_pointer_up_cleanup()` 把 `pressed` 清掉；而 CLICK 是
+  `EVT_POINTER_UP` 时按 `if (button->pressed && 点还在按钮里)` 才发的。所以只要在 DOWN 和 UP
+  之间把焦点从按钮移走（页面级 `EVT_POINTER_DOWN` 处理里 `widget_set_focused(edit, TRUE)`、
+  或者定时器里"必须一直把焦点按在密码框上"这种逻辑），`pressed` 就变 0，**这次点击彻底作废**，
+  表现就是"确定/解锁按钮点了没反应"（家长设置页、锁屏页中过这个招，键盘回车反而一直好用）。
+  规矩：把"点空白处把焦点还给输入框"挂在 **`EVT_POINTER_UP`** 上（按钮的 CLICK 已经派发完），
+  并且只点在**不可聚焦**控件上时才抢焦点（`widget_find_target` + `widget_is_focusable`）；
+  定时器里也要避开"焦点正在按钮上"的时刻。
+  查这类问题别猜，用诊断构建：`cmake -DST_CLICKDEBUG=ON` 会把命中测试（命中谁、各子控件矩形、
+  `btn.pressed`、事件序列）写进 activity.log，一眼能看出 DOWN 时 `pressed=1`、UP 时 `pressed=0`。
+  驱动真实鼠标/键盘复现用 `tools/_clickprobe.ps1`（按客户区坐标点），窗口/样式用 `tools/_winprobe.ps1`。
+
 * **密码框要设 `edit_set_input_type(ed, INPUT_PASSWORD)`，而且必须在 `edit_set_text_limit()` 之后**：
   `edit_set_text_limit()` 会把 `input_type` 重置成 `INPUT_TEXT`，而 `edit_on_paint_self()` 每帧都会把掩码清掉，
   除非 `input_type` 是 `INPUT_PASSWORD`。

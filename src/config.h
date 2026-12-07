@@ -44,5 +44,10 @@ int  ConfigSave(Config *c, const WCHAR *path);
 int  ConfigSaveDefault(const Config *c, const WCHAR *path);
 /* 明文密码 -> PBKDF2 哈希并加密保存。返回 1 表示写盘了 */
 int  ConfigFinalizePassword(Config *c, const WCHAR *path);
+/* 产品加载配置的正规入口：读进来 + 该保存的保存（老版明文 ini 的迁移顺序在里面）。
+   返回值同 ConfigLoad：0=没有配置（默认值） 1=加密 config.dat 2=老版明文 ini。
+   别自己拼 ConfigLoad/ConfigSave/ConfigFinalizePassword 的顺序 —— 拼错过一次，
+   结果是老配置迁过来时家长密码被默认值顶掉（test/integration/ini_migrate.c 钉住）。 */
+int  ConfigLoadMigrate(Config *c, const WCHAR *path);
 
 #endif
