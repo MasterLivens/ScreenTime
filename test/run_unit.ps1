@@ -6,6 +6,10 @@
 # core has no windows.h / awtk.h, so this compiles with plain gcc and no AWTK
 # dependency -- the same sources build on Linux/macOS (see run_unit.sh / CI).
 #
+# NOTE: the source list below duplicates test/unit/CMakeLists.txt -- adding a test
+# means updating both (CI's core-tests job runs this script on all three platforms,
+# so drift fails loudly instead of silently testing less).
+#
 # NOTE: keep this file ASCII-only. PowerShell 5.1 decodes UTF-8-no-BOM scripts
 # as GBK, and a Chinese byte pair can swallow the following ASCII quote or '$'.
 # =============================================================================
