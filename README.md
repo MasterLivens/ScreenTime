@@ -162,7 +162,7 @@ ctest --test-dir build\app_gl --output-on-failure             # 只跑 src\core 
 | --- | --- | --- |
 | `st_core` | `src\core\*.c` → 静态库（计时/惩罚/模型 JSON/颜色令牌/**加解密 + config.dat 容器**） | **Win / Linux / macOS 都要能编**（不碰 `windows.h`、不碰 AWTK、不碰 CNG） |
 | `st_core_tests` | `test\unit`，`ctest` 跑 | 三平台 |
-| `screentime` | 主程序（AWTK UI） | 目前仅 Windows（`src\*.c` 里还有 421 处 Win32 引用，见 §10 棘轮） |
+| `screentime` | 主程序（AWTK UI） | 目前仅 Windows（`src\*.c` 里还有 406 处 Win32 引用，见 §10 棘轮；`src\platform\` 已经接了一半） |
 | `screentime_launcher` | GL/soft 探测启动器 | Windows |
 | `uipreview` | 界面预览壳（`build.ps1 -Preview`） | Windows |
 
@@ -824,12 +824,13 @@ git add -A; git commit -m "..."  # 提交
 | `awtk` | **ubuntu / macos / windows 三平台矩阵** | 拉子模块 → `build_awtk.ps1 -Backend soft` 编出 AWTK（AGGE 软件渲染，不依赖显卡）→ 上传 `awtk.dll` / `libawtk.so` / `libawtk.dylib` |
 | `app-windows` | windows-latest（MSYS2 mingw64） | 编 GL + 软渲染两套 AWTK → `build.ps1`（**走 CMake**）编两套程序 + 启动器 → 断言 `build/cmake_gl|soft/libst_core.a` 存在（证明真用了 CMake，没静默回退到旧 gcc 路，P1 门）→ **P3 加解密门：`ctest` + `test\run_cfgcompat.ps1`（与 CNG 字节级一致）+ `test\run_cfg_roundtrip.ps1`（产品真路径）** → 冒烟测试（软渲染版）→ 上传产物 |
 
-### 10.0 先说单元测试（P0 / P3 已做完）
+### 10.0 先说单元测试（P0 / P3 / 平台层已做完一部分）
 
 `src\core\` 是从界面里拆出来的**无平台依赖层**（不含 `windows.h`、不含 AWTK），里面是四块最容易
 改错又最难手工验证的逻辑：会话计时状态机（空闲/观影/warn/锁屏）、惩罚规则（提前解锁扣时 /
 密码错误加罚时）、模型列表 JSON 解析、颜色令牌 + WCAG 对比度，以及 P3 加进来的 SHA-256 / HMAC / PBKDF2 / AES-256-CBC
-和 `config.dat` 容器（金样由 `tools\goldencfg.py` 独立生成，见 §4.3）。现在 189 项断言，三平台都能编：
+和 `config.dat` 容器（金样由 `tools\goldencfg.py` 独立生成，见 §4.3）。P2 又加进 `src\platform\` 平台层
+（见 §10.0.5）。现在 292 项断言，三平台都能编：
 
 ```powershell
 # Windows（gcc，不依赖 AWTK）
@@ -855,9 +856,31 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\win32_ratchet.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\win32_ratchet.ps1 -Update
 ```
 
-当前基线 `docs\porting\win32-baseline.txt = 421`（注释剔掉后数，按工作包分组统计：窗口/托盘 53、
-路径/线程 224、**加密 2**（P3 从 25 降下来的，只剩 `passwd.c` 里取随机数的 `BCryptGenRandom`）、HTTP 79、截屏 5、输入/锁屏 12、媒体 11、其他 35）。之前粗算的“255 处
+当前基线 `docs\porting\win32-baseline.txt = 406`（注释剔掉后数，按工作包分组统计：窗口/托盘 53、
+路径/线程 211、**加密 0**（P3 从 25 降到 2，P2 把 `passwd.c` 取随机数换成 `StRandomBytes()` 后归零）、
+HTTP 79、截屏 5、输入/锁屏 12、媒体 11、其他 35）。之前粗算的“255 处
 Win32 调用点”是另一个口径（只数调用），两个数字不必对齐，**棘轮只看趋势：只准降不准升**。
+
+### 10.0.5 平台层 `src\platform\`（P2，做了一半）
+
+| 文件 | 干什么 |
+|---|---|
+| `src\platform\platform.h` | 唯一允许写 OS 代码的接口的头：时钟（单调 + 墙钟）/ 随机数 / 环境变量 / 文件（读、写、原子写、私有文件）/ 目录 / 路径 / 应用目录 / 单实例 / 线程 / OS 版本。只用 `stdint.h`+`stddef.h`，路径一律 UTF-8 `char*` |
+| `src\platform\win32\platform_win32.c` | Win32 实现，UTF-8↔UTF-16 只在这一层里；单实例是 `Local\ScreenTimeSingleInstance` 互斥体 |
+| `src\platform\posix\platform_posix.c` | Linux + macOS：`CLOCK_MONOTONIC`、`getrandom`/`arc4random`/`/dev/urandom`、`XDG_DATA_HOME`（默认 `~/.local/share/screentime`）、`flock` 单实例、`pthread`；“私有文件”用 0700/0600 表达 Windows 的隐藏属性 |
+| `test\unit\platform_test.c` | 平台层自己的单测（~35 项）：时间、随机数、文件往返、单实例两把锁、线程 join 与超时 |
+| `test\smoke.ps1` | 本地和 CI 共用的冒烟：沙箱目录里跑真 exe，查崩溃标记 `code=0x` + 启动标记 + 进程还活着 |
+
+已改接的调用点：`main.c`（单实例、线程、OS 版本日志、exe 路径）、`util.c`（exe 目录 / 建目录 / 日期戳）、
+`passwd.c`（随机数）、`media.c`（线程、环境变量、开关文件）、`vision.c`（读截图字节）、`ui_awtk.c`（模型列表线程）。
+
+**没做（P2c）**：`config.c` / `logger.c` / `util.c` 里的 `CreateFileW`/`ReadFile`/`GetFileAttributesW`/`FindFirstFileW`
+（就是剩下 211 处里的大头）。
+
+两个要记着的点：（1）`src\platform\` 不计入棘轮总数（它就是允许写 OS 代码的地方），但接口头受硬检查 ——
+`platform.h` 里出现 `windows.h`/`unistd.h`/`HANDLE`/`DWORD` 这类东西直接失败，否则把 OS 类型漏进接口只有到
+Linux 编译时才炸；（2）线程 join 超时后必须收回句柄（Windows 不 `CloseHandle` 就是超时一次漏一个，
+POSIX 要 detach），`StThreadJoin` 里已经处理了。
 
 ### 10.1 剩下的平台层
 
@@ -875,8 +898,9 @@ Win32 调用点”是另一个口径（只数调用），两个数字不必对�
 | `media.c` | WASAPI/PDH（检测视频播放） | PulseAudio/CoreAudio + 窗口全屏检测 |
 | `main.c`/`logger.c`/`util.c` | `CreateMutexW`/`_beginthreadex`/`GetTickCount64` | pthreads + `clock_gettime`，文件 API 基本可移植 |
 
-粗算：**还剩 444 处 Win32 引用（见上面的分组）、10 个 Windows 链接库、零平台抽象**。所以"Linux/macOS
-编译通过"不是加个 CI 就能得列：需要先做一层 `src/platform/` 抽象（分模块替换，CI 用矩阵守住每步）。
+粗算：**还剩 406 处 Win32 引用（见上面的分组）、10 个 Windows 链接库**；`src/platform/` 平台层已经立起来
+并接了一部分（§10.0.5），剩下的主要是 `config.c`/`logger.c` 的文件 IO 和 79 处 WinHTTP。所以"Linux/macOS
+编译通过"不是加个 CI 就能得到的：得把上面这张表逐行换掉，CI 用矩阵守住每步。
 已经把 CI 建好、AWTK 的三平台构建固化、core 层加单测了，剩下的按下面的表逐模块推进，
 每完成一个就把对应平台加进 `app-*` job 的矩阵。
 

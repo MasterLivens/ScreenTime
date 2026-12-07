@@ -3,49 +3,51 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "platform/platform.h"
 
 void ExeDirW(WCHAR *out, size_t n)
 {
-    GetModuleFileNameW(NULL, out, (DWORD)n);
-    WCHAR *p = wcsrchr(out, L'\\');
-    if (p) *p = 0;
+    /* 路径的事交给平台层；这里只负责"界面/配置代码用的 WCHAR 形状"这一层转换 */
+    char u8[MAX_PATH * 2];
+    if (!out || n <= 0) return;
+    out[0] = 0;
+    if (!StExeDir(u8, (int)sizeof u8)) return;
+    Utf8ToW(u8, out, (int)n);
 }
 
 void EnsureDirW(const WCHAR *path)
 {
-    if (CreateDirectoryW(path, NULL)) return;
-    if (GetLastError() == ERROR_ALREADY_EXISTS) return;
-    /* create parents then retry once */
-    WCHAR tmp[MAX_PATH];
-    StringCchCopyW(tmp, MAX_PATH, path);
-    WCHAR *p = wcsrchr(tmp, L'\\');
-    if (p) {
-        *p = 0;
-        EnsureDirW(tmp);
-        CreateDirectoryW(path, NULL);
-    }
+    char u8[MAX_PATH * 2];
+    if (!path || !path[0]) return;
+    if (!WToUtf8(path, u8, (int)sizeof u8)) return;
+    StNormalizeSep(u8);
+    StDirEnsure(u8);      /* 递归建，等价于原来的 mkdir -p 递归写法 */
 }
 
+/* 时间戳：取本地时间也走平台层（POSIX 上是 localtime_r），输出还是 WCHAR */
 void NowStampW(WCHAR *out, size_t n)
 {
-    SYSTEMTIME st;
-    GetLocalTime(&st);
+    StDateTime t;
+    if (!out || n <= 0) return;
+    StLocalNow(&t);
     StringCchPrintfW(out, n, L"%04d-%02d-%02d %02d:%02d:%02d",
-                     st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+                     t.y, t.mo, t.d, t.h, t.mi, t.s);
 }
 
 void DateDirW(WCHAR *out, size_t n)
 {
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    StringCchPrintfW(out, n, L"%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
+    StDateTime t;
+    if (!out || n <= 0) return;
+    StLocalNow(&t);
+    StringCchPrintfW(out, n, L"%04d-%02d-%02d", t.y, t.mo, t.d);
 }
 
 void TimeFileW(WCHAR *out, size_t n)
 {
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    StringCchPrintfW(out, n, L"%02d-%02d-%02d", st.wHour, st.wMinute, st.wSecond);
+    StDateTime t;
+    if (!out || n <= 0) return;
+    StLocalNow(&t);
+    StringCchPrintfW(out, n, L"%02d-%02d-%02d", t.h, t.mi, t.s);
 }
 
 void NowStampA(char *out, size_t n)

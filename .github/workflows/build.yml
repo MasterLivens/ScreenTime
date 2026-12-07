@@ -245,33 +245,10 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          # Use the SOFTWARE renderer build here: GitHub Windows runners have no GPU, and the GL
-          # build dies inside tk_init (observed in the log: "阶段：界面：tk_init..." then
-          # code=0xC0000005). The soft backend is the one that can actually get through init
-          # headless, so it is the one worth smoke testing.
-          $t = Join-Path $env:RUNNER_TEMP 'smoke'
-          New-Item -ItemType Directory -Force -Path $t | Out-Null
-          Copy-Item out/soft/ScreenTime.exe $t
-          Copy-Item out/awtk_soft/awtk.dll $t
-          Copy-Item out/awtk_soft/third_party/SDL2/SDL2.dll $t
-          $res = Join-Path $t 'res/assets/default/raw/styles'
-          New-Item -ItemType Directory -Force -Path $res | Out-Null
-          Copy-Item 'third_party/awtk/res/assets/default/raw/styles/default.bin' $res
-          Start-Process -FilePath (Join-Path $t 'ScreenTime.exe') -WorkingDirectory $t
-          Start-Sleep -Seconds 10
-          if (Test-Path (Join-Path $t 'logs/activity.log')) {
-            Get-Content (Join-Path $t 'logs/activity.log') -Tail 25
-            # The crash handler prints "... code=0xC0000005 ..."; match that ASCII marker rather
-            # than the Chinese text (PowerShell on the runner may not decode this step script as
-            # UTF-8, and a mojibake pattern would silently never match).
-            if (Select-String -Path (Join-Path $t 'logs/activity.log') -Pattern 'code=0x' -Quiet) {
-              Write-Host '##[error]ScreenTime crashed during startup on the runner'
-              exit 1
-            }
-          } else {
-            Write-Host 'no activity.log produced (runner may lack a desktop session)'
-          }
-          Get-Process ScreenTime -ErrorAction SilentlyContinue | Stop-Process -Force
+          # Same script the local dev loop uses (test/smoke.ps1): sandbox dir, start, wait,
+          # fail on the crash marker "code=0x", require the startup markers, kill.
+          # Still best effort: a Windows runner may have no interactive desktop session.
+          ./test/smoke.ps1 -Exe out/soft/ScreenTime.exe -AwtkDir out/awtk_soft -Seconds 12
 
       - name: Upload ScreenTime build
         uses: actions/upload-artifact@v4

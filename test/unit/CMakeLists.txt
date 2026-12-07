@@ -1,11 +1,13 @@
 # =============================================================================
-# Unit tests for the platform-free core layer (src/core).
+# Unit tests for the platform-free core layer (src/core) and the platform seam
+# (src/platform).
 #
 #   cmake -S test/unit -B build/unit-tests && cmake --build build/unit-tests
 #   ctest --test-dir build/unit-tests --output-on-failure
 #
 # Deliberately standalone: core must not pull in AWTK or windows.h, and this
 # project proves it (it configures and builds with nothing but a C compiler).
+# The platform tests run the *native* implementation on each OS.
 # =============================================================================
 cmake_minimum_required(VERSION 3.16)
 project(st_core_tests C)
@@ -32,6 +34,7 @@ add_executable(st_core_tests
   tokens_test.c
   crypto_test.c
   blob_test.c
+  platform_test.c
 )
 
 # Two entry points, one source of truth:
@@ -52,6 +55,27 @@ else()
   if (NOT MSVC)
     target_link_libraries(st_core_tests m)
   endif()
+endif()
+
+# The platform layer (P2): one interface, one implementation per OS. Compiling
+# and testing this on Linux/macOS is what keeps "the POSIX half" honest.
+if (TARGET st_platform)
+  target_link_libraries(st_core_tests st_platform)
+else()
+  if (WIN32)
+    target_sources(st_core_tests PRIVATE ${ST_ROOT}/src/platform/win32/platform_win32.c)
+    if (MSVC)
+      target_link_libraries(st_core_tests bcrypt.lib shell32.lib ole32.lib)
+    else()
+      target_link_libraries(st_core_tests bcrypt shell32 ole32)
+    endif()
+  else()
+    target_sources(st_core_tests PRIVATE ${ST_ROOT}/src/platform/posix/platform_posix.c)
+    set(THREADS_PREFER_PTHREAD_FLAG ON)
+    find_package(Threads REQUIRED)
+    target_link_libraries(st_core_tests Threads::Threads)
+  endif()
+  target_include_directories(st_core_tests PRIVATE ${ST_ROOT}/src)
 endif()
 
 if (MSVC)

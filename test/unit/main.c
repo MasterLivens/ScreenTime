@@ -6,10 +6,11 @@ void ModelListTestsRun(void);
 void TokensTestsRun(void);
 void CryptoTestsRun(void);
 void BlobTestsRun(void);
+void PlatformTestsRun(void);
 
 int main(void) {
   printf("=================================\n");
-  printf("ScreenTime core 单测（src/core，跨平台）\n");
+  printf("ScreenTime core + platform 单测（src/core + src/platform，跨平台）\n");
   printf("=================================\n");
   SessionTestsRun();
   PolicyTestsRun();
@@ -17,5 +18,6 @@ int main(void) {
   TokensTestsRun();
   CryptoTestsRun();
   BlobTestsRun();
+  PlatformTestsRun();
   return TtSummary();
 }

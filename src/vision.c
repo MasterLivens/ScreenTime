@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include "platform/platform.h"
 
 /* ---------------- URL 解析 ---------------- */
 static int UrlSplit(const WCHAR *url, WCHAR *host, size_t hostN, INTERNET_PORT *port,
@@ -357,34 +358,32 @@ static int HttpPostJson(const Config *cfg, const char *body, char *resp, size_t 
 int VisionAnalyze(const Config *cfg, const WCHAR *pngPath, VisionResult *res)
 {
     memset(res, 0, sizeof(*res));
-    LONGLONG t0 = GetTickCount64();
+    LONGLONG t0 = StNowMs();
 
-    HANDLE h = CreateFileW(pngPath, GENERIC_READ, FILE_SHARE_READ, NULL,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
+    /* 读文件走平台层（读出来是原始字节，base64 不变）。
+     * 路径在这里从 WCHAR 转回 UTF-8：界面/截图那边目前还是 WCHAR（P2c 会统一掉）。 */
+    char pathU8[1024];
+    void *pngRaw = NULL;
+    int pngLen = 0;
+
+    if (!WToUtf8(pngPath, pathU8, (int)sizeof pathU8) ||
+        !StFileRead(pathU8, &pngRaw, &pngLen)) {
         StringCchCopyW(res->answer, 2048, L"读取截图失败");
-        res->ms = GetTickCount64() - t0;
+        res->ms = StNowMs() - t0;
         return 0;
     }
-    LARGE_INTEGER sz;
-    GetFileSizeEx(h, &sz);
-    if (sz.QuadPart <= 0 || sz.QuadPart > 40 * 1024 * 1024) {
-        CloseHandle(h);
+    if (pngLen <= 0 || pngLen > 40 * 1024 * 1024) {
+        free(pngRaw);
         StringCchCopyW(res->answer, 2048, L"截图文件过大或为空");
-        res->ms = GetTickCount64() - t0;
+        res->ms = StNowMs() - t0;
         return 0;
     }
-    unsigned char *png = (unsigned char *)malloc((size_t)sz.QuadPart);
-    if (!png) { CloseHandle(h); return 0; }
-    DWORD got = 0;
-    ReadFile(h, png, (DWORD)sz.QuadPart, &got, NULL);
-    CloseHandle(h);
 
-    char *b64 = Base64Encode(png, got);
-    free(png);
+    char *b64 = Base64Encode((const unsigned char *)pngRaw, (size_t)pngLen);
+    free(pngRaw);
     if (!b64) {
         StringCchCopyW(res->answer, 2048, L"base64 编码失败");
-        res->ms = GetTickCount64() - t0;
+        res->ms = StNowMs() - t0;
         return 0;
     }
 
@@ -448,6 +447,6 @@ int VisionAnalyze(const Config *cfg, const WCHAR *pngPath, VisionResult *res)
     if (!ok && ansA[0] == 0 && why[0] != 0) {
         StringCchCopyW(res->answer, 2048, why);
     }
-    res->ms = GetTickCount64() - t0;
+    res->ms = StNowMs() - t0;
     return ok;
 }

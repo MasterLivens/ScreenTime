@@ -29,6 +29,7 @@
 #include "models.h"
 #include "theme.h"
 #include "util.h"
+#include "platform/platform.h"
 
 #ifndef AWTK_RES_ROOT
 #define AWTK_RES_ROOT "D:/Work/ScreenTime/third_party/awtk/res"
@@ -1098,7 +1099,7 @@ static void ModelsApplyList(void) {
   }
 }
 
-static DWORD WINAPI ModelsThread(LPVOID arg) {
+static int ModelsThread(void *arg) {
   Config tmp = g_edit;
   int n = 0;
   (void)arg;
@@ -1107,6 +1108,10 @@ static DWORD WINAPI ModelsThread(LPVOID arg) {
   InterlockedExchange(&g_modelsState, 2);
   return 0;
 }
+
+/* 拉列表的线程句柆：不等它（界面靠 g_modelsState 回来），
+ * 但它结束后要把句柆收回，否则每点一次"获取列表"就漏一个。 */
+static StThread g_modelsThread = NULL;
 
 static void ModelsStartFetch(void) {
   if (InterlockedCompareExchange(&g_modelsState, 1, 1) == 1) return;   /* 已经在拉 */
@@ -1123,12 +1128,13 @@ static void ModelsStartFetch(void) {
     SetTextW(g_mFetch, L"正在获取…");
   }
   ModelsApplyList();
-  CreateThread(NULL, 0, ModelsThread, NULL, 0, NULL);
+  g_modelsThread = StThreadStart(ModelsThread, NULL);
 }
 
 /* 每 250ms 由 OnTimer 调：拉取完成后刷新列表 */
 static void ModelsTick(void) {
   if (InterlockedCompareExchange(&g_modelsState, 2, 2) != 2) return;
+  if (g_modelsThread) { StThreadJoin(g_modelsThread, 0); g_modelsThread = NULL; }
   if (g_mMsg == NULL) return;
   InterlockedExchange(&g_modelsState, 0);      /* 只应用一次 */
   ModelsApplyList();
@@ -1953,7 +1959,7 @@ static void RefreshStatus(void) {
 }
 
 static void RefreshLock(void) {
-  LONGLONG now    = (LONGLONG)GetTickCount64();
+  LONGLONG now    = (LONGLONG)StNowMs();
   LONGLONG remain = g_lockEndTick - now;
   LONGLONG total  = (g_lockEndTick - g_lockStartTick) / 1000;
   LONGLONG secs;
@@ -2070,7 +2076,7 @@ static void SubmitPassword(void) {
 
   if (PwVerify(pass, g_cfg.pw_hash, g_cfg.pw_salt,
                g_cfg.pw_iterations, g_cfg.password)) {
-    LONGLONG now = (LONGLONG)GetTickCount64();
+    LONGLONG now = (LONGLONG)StNowMs();
     LONGLONG remain = g_lockEndTick - now;
     if (remain < 0) remain = 0;
     LogEventW(L"密码正确，提前解锁（剩余休息 %lld 分 %lld 秒）",
@@ -2283,7 +2289,7 @@ static ret_t OnTimer(const timer_info_t* info) {
   tick++;
 
   if (g_locked) {
-    if ((LONGLONG)GetTickCount64() >= g_lockEndTick) {
+    if ((LONGLONG)StNowMs() >= g_lockEndTick) {
       LogEventW(L"休息结束，自动解锁");
       LockEnd(1);
     } else {
@@ -2346,7 +2352,7 @@ void LockBegin(LONGLONG breakMs, const WCHAR* reason) {
   if (g_locked) return;
 
   {
-    LONGLONG now = (LONGLONG)GetTickCount64();
+    LONGLONG now = (LONGLONG)StNowMs();
     InterlockedExchange64(&g_lockStartTick, now);
     InterlockedExchange64(&g_lockEndTick, now + breakMs);
   }

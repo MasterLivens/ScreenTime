@@ -29,6 +29,7 @@ $sources = @(
     'src/core/tokens.c',
     'src/core/crypto.c',
     'src/core/blob.c',
+    'src/platform/win32/platform_win32.c',
     'test/unit/tinytest.c',
     'test/unit/main.c',
     'test/unit/session_test.c',
@@ -36,7 +37,8 @@ $sources = @(
     'test/unit/model_list_test.c',
     'test/unit/tokens_test.c',
     'test/unit/crypto_test.c',
-    'test/unit/blob_test.c'
+    'test/unit/blob_test.c',
+    'test/unit/platform_test.c'
 )
 
 New-Item -ItemType Directory -Force -Path 'out/unit' | Out-Null
@@ -49,7 +51,7 @@ $flags = @(
     '-I', 'src'
 )
 $flags += $sources
-$flags += @('-o', 'out/unit/st_core_tests.exe', '-lm')
+$flags += @('-o', 'out/unit/st_core_tests.exe', '-lm', '-lbcrypt', '-lshell32', '-lole32')
 
 $rsp = Join-Path $root 'out/unit/core_tests.rsp'
 ($flags -join "`r`n") | Set-Content -Path $rsp -Encoding ASCII -NoNewline

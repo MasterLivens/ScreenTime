@@ -37,7 +37,8 @@ $sources = @(
     'src/core/session.c',
     'src/core/policy.c',
     'src/core/model_list.c',
-    'src/core/tokens.c'
+    'src/core/tokens.c',
+    'src/platform/win32/platform_win32.c'
 )
 
 $flags = @(
@@ -48,7 +49,7 @@ $flags = @(
 )
 $flags += $sources
 $flags += @('-o', 'out/integration/cfg_roundtrip.exe',
-            '-lbcrypt', '-lshlwapi', '-lole32', '-ladvapi32', '-lgdi32')
+            '-lbcrypt', '-lshlwapi', '-lole32', '-ladvapi32', '-lgdi32', '-lshell32')
 
 $rsp = Join-Path $root 'out/integration/cfg_roundtrip.rsp'
 ($flags -join "`r`n") | Set-Content -Path $rsp -Encoding ASCII -NoNewline

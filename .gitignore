@@ -60,3 +60,6 @@ desktop.ini
 
 # Python helper caches (tools/*.py)
 __pycache__/
+
+# platform layer unit test scratch dirs (created in CWD)
+st-platform-tests*/

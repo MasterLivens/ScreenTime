@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "media.h"
+#include "platform/platform.h"
 
 /* ---------------------------------------------------------------------------
  * MinGW 的 endpointvolume.h 只前向声明了 IAudioMeterInformation，没有 vtable 定义，
@@ -270,10 +271,10 @@ static int ForegroundIsFullscreen(void)
 
 /* ---------------- 采集线程 ---------------- */
 
-static HANDLE g_thread = NULL;
+static StThread g_thread = NULL;
 static volatile LONG g_stop = 0;
 static int g_force = 0;      /* 调试用：0=不干预 1=假全屏视频 2=假窗口化视频 3=强制关闭 */
-static WCHAR g_forceFile[MAX_PATH] = L"";  /* 调试用：运行中可以改的文件开关 */
+static char g_forceFile[MAX_PATH * 2] = "";  /* 调试用：运行中可以改的文件开关（UTF-8，给平台层读）*/
 
 /* 调试开关（仅自动化测试用，正常使用不要设置）：
  *   ST_FAKE_MEDIA=1|fullscreen 假装全屏放视频；=video 只有视频；=0|off 强制判定为没有
@@ -281,17 +282,17 @@ static WCHAR g_forceFile[MAX_PATH] = L"";  /* 调试用：运行中可以改的�
  *                              （用它可以测"进入观影模式 -> 退出 -> 恢复计时"整条链路） */
 static void ReadForceEnv(void)
 {
-    WCHAR v[32];
-    DWORD n = GetEnvironmentVariableW(L"ST_FAKE_MEDIA", v, 32);
-    DWORD m;
+    char v[32];
+
     g_force = 0;
-    if (n > 0) {
-        if (!_wcsicmp(v, L"1") || !_wcsicmp(v, L"fullscreen")) g_force = 1;
-        else if (!_wcsicmp(v, L"video")) g_force = 2;
-        else if (!_wcsicmp(v, L"0") || !_wcsicmp(v, L"off")) g_force = 3;
+    g_forceFile[0] = 0;
+    /* 环境变量也走平台层（取出来统一是 UTF-8 字节） */
+    if (StEnvStr("ST_FAKE_MEDIA", v, (int)sizeof v)) {
+        if (!_stricmp(v, "1") || !_stricmp(v, "fullscreen")) g_force = 1;
+        else if (!_strnicmp(v, "video", 5)) g_force = 2;
+        else if (!_stricmp(v, "0") || !_stricmp(v, "off")) g_force = 3;
     }
-    m = GetEnvironmentVariableW(L"ST_FAKE_MEDIA_FILE", g_forceFile, MAX_PATH);
-    if (m == 0 || m >= MAX_PATH) g_forceFile[0] = 0;
+    StEnvStr("ST_FAKE_MEDIA_FILE", g_forceFile, (int)sizeof g_forceFile);
 }
 
 static int ParseForceWord(const char *w)
@@ -316,21 +317,19 @@ static int ParseForceWord(const char *w)
 
 static int ForceFromFile(void)
 {
-    HANDLE h;
+    void *raw = NULL;
+    int len = 0;
     char buf[32];
-    DWORD got = 0;
 
     if (g_forceFile[0] == 0) return 0;
-    h = CreateFileW(g_forceFile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    memset(buf, 0, sizeof(buf));
-    ReadFile(h, buf, (DWORD)sizeof(buf) - 1, &got, NULL);
-    CloseHandle(h);
+    if (!StFileRead(g_forceFile, &raw, &len)) return 0;   /* 文件被删掉就恢复真实检测 */
+    memset(buf, 0, sizeof buf);
+    if (len > 0) memcpy(buf, raw, (size_t)(len < (int)sizeof buf - 1 ? len : (int)sizeof buf - 1));
+    free(raw);
     return ParseForceWord(buf);
 }
 
-static unsigned int __stdcall MediaThread(void *arg)
+static int MediaThread(void *arg)
 {
     int comInited = 0;
 
@@ -384,7 +383,7 @@ static unsigned int __stdcall MediaThread(void *arg)
                          (g_force || ForceFromFile()) ? L"（调试强制）" : L"");
         SetDetail(dAll);
 
-        for (int i = 0; i < 20 && !g_stop; i++) Sleep(50);   /* ~1 秒 */
+        for (int i = 0; i < 20 && !g_stop; i++) StSleepMs(50);   /* ~1 秒 */
     }
 
     if (comInited) CoUninitialize();
@@ -400,14 +399,13 @@ void MediaStart(void)
     if (g_thread != NULL) return;
     ReadForceEnv();
     InterlockedExchange(&g_stop, 0);
-    g_thread = (HANDLE)_beginthreadex(NULL, 0, MediaThread, NULL, 0, NULL);
+    g_thread = StThreadStart(MediaThread, NULL);
 }
 
 void MediaStop(void)
 {
     if (g_thread == NULL) return;
     InterlockedExchange(&g_stop, 1);
-    WaitForSingleObject(g_thread, 3000);
-    CloseHandle(g_thread);
+    StThreadJoin(g_thread, 3000);   /* 最多等 3 秒，超时也释放句柆 */
     g_thread = NULL;
 }

@@ -66,6 +66,28 @@ if (NOT MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
+# st_platform: the platform seam (P2).
+# src/platform/platform.h is platform-free (the ratchet checks it); exactly ONE
+# implementation is compiled per OS, so "did the POSIX half even build?" is a
+# CI question, not a guess -- the core-tests job links it on Linux/macOS.
+# ---------------------------------------------------------------------------
+if (WIN32)
+  add_library(st_platform STATIC src/platform/win32/platform_win32.c)
+else()
+  add_library(st_platform STATIC src/platform/posix/platform_posix.c)
+endif()
+target_include_directories(st_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if (MSVC)
+  target_link_libraries(st_platform PUBLIC bcrypt.lib shell32.lib ole32.lib)
+elseif (WIN32)
+  target_link_libraries(st_platform PUBLIC bcrypt shell32 ole32)
+else()
+  set(THREADS_PREFER_PTHREAD_FLAG ON)
+  find_package(Threads REQUIRED)
+  target_link_libraries(st_platform PUBLIC Threads::Threads)
+endif()
+
+# ---------------------------------------------------------------------------
 # unit tests
 # ---------------------------------------------------------------------------
 if (ST_BUILD_TESTS)
@@ -79,8 +101,8 @@ endif()
 if (ST_BUILD_APP AND NOT WIN32)
   message(WARNING
     "ST_BUILD_APP is only supported on Windows right now: src/*.c still calls "
-    "Win32 directly (444 references per tools/win32_ratchet.ps1). Skipping the app target. "
-    "See docs/porting/plan.md for the platform layer plan.")
+    "Win32 directly (see tools/win32_ratchet.ps1; src/platform/ is where those calls are "
+    "being moved to). Skipping the app target. See docs/porting/plan.md.")
   set(ST_BUILD_APP OFF)
 endif()
 
@@ -109,6 +131,7 @@ function(st_configure_app_targets)
 
   set(_appLibs
     st_core
+    st_platform
     "${AWTK_IMPORT_LIB}"
     gdiplus winhttp bcrypt pdh ole32
     ${AWTK_SYSTEM_LIBS})

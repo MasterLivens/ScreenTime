@@ -4,25 +4,20 @@
 #include "logger.h"
 #endif
 #include "core/crypto.h"
-#include <bcrypt.h>          /* 只有随机数还在用 CNG（平台层，见 docs/porting/plan.md） */
 #include <strsafe.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include "platform/platform.h"
 
-/* 随机盐；BCryptGenRandom 失败时用时间/计数器兜底 */
+/* 随机盐：加密级随机数向平台层要（src/platform，Win 用 BCryptGenRandom、
+ * POSIX 用 getrandom）。拿不到就填上确定的垃圾并返回失败 —— 宁可"设密失败"，
+ * 也不能用时间当盐（旧版这里曾经这么兜底，实际上也是返回失败，语义没变）。 */
 int PwRandomSalt(unsigned char *salt, int len)
 {
     if (salt == NULL || len <= 0) return 0;
-    if (BCryptGenRandom(NULL, salt, (ULONG)len, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0)
-        return 1;
-
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    DWORD tick = GetTickCount();
-    srand((unsigned)(t.QuadPart ^ tick));
-    for (int i = 0; i < len; i++)
-        salt[i] = (unsigned char)((t.QuadPart >> ((i % 8) * 5)) ^ (tick >> (i % 16)) ^ (rand() & 0xFF));
+    if (StRandomBytes(salt, len)) return 1;
+    for (int i = 0; i < len; i++) salt[i] = (unsigned char)(0xA5 ^ i);
     return 0;
 }
 

@@ -1,11 +1,12 @@
 # ScreenTime 跨平台移植计划（Windows / Linux / macOS）
 
-状态：**P0、P1、P3（加解密）已做完**（`src/core/` 拆出来了，三平台单测 + Win32 棘轮进了 CI；根
+状态：**P0、P1、P3（加解密）已做完，P2 做了一半**（`src/core/` 拆出来了，三平台单测 + Win32 棘轮进了 CI；根
 `CMakeLists.txt` 已是主构建，`build.ps1` 退化成包装脚本；`config.dat` 的加解密换成了 `src/core/crypto.c`
-+ `src/core/blob.c` 的可移植实现，和 CNG 字节级对过）。下一个是 P2（路径/时钟/线程/单实例），
-再加一条 P3b（WinHTTP → 可移植 HTTPS）。
++ `src/core/blob.c` 的可移植实现，和 CNG 字节级对过；`src/platform/` 平台层已立起来，时钟/随机数/路径/
+文件/线程/单实例都走它了）。剩下的：P2c（`config.c`/`logger.c`/`util.c` 的文件 IO）、P3b（WinHTTP →
+可移植 HTTPS），然后 P4/P5/P6。
 写这份文档的原因：`README.md §10` 那张表说明"Linux 编不过"不是缺 CI，是**没有平台抽象层**
-（`src/` 里 421 处 Win32 引用（棘轮口径，注释剔掉后数）、链接 10 个 Windows 库、零 `#ifdef` 边界）。
+（`src/` 里 406 处 Win32 引用（棘轮口径，注释剔掉后数，`src/platform/` 不计入）、链接 10 个 Windows 库、原来零 `#ifdef` 边界）。
 这份文档把它拆成可以一步一步做、每一步 CI 都能守住的状态。
 
 已定的三件事（产品侧决策，2026-12-07）：
@@ -239,6 +240,46 @@ powershell -NoProfile -File tools\win32_ratchet.ps1 -Update   # 真少了才收�
 
 ---
 
+## 3.7 P2 交付清单（平台层，做到哪了）
+
+P2a（接口 + 两套实现 + 单测）和 P2b（调用点迁移的一部分）已做完，P2c 没动。
+
+| 东西 | 干什么 | 说明 |
+|---|---|---|
+| `src/platform/platform.h` | 平台接口的头：时钟 / 随机数 / 环境变量 / 文件 / 目录 / 路径 / 应用目录 / 单实例 / 线程 / OS 版本 | 只用 `stdint.h`+`stddef.h`；路径一律 UTF-8 `char*`；没有 `time_t`、`WCHAR`、句柄类型 |
+| `src/platform/win32/platform_win32.c` | Win32 实现（UTF-8↔UTF-16 只在这一层里） | `GetTickCount64`、`SHGetFolderPathW`、`Local\ScreenTimeSingleInstance` 互斥体、`_beginthreadex`、`RtlGetVersion` |
+| `src/platform/posix/platform_posix.c` | Linux + macOS 实现 | `CLOCK_MONOTONIC`、`getrandom`/`arc4random`/`/dev/urandom`、`XDG_DATA_HOME`（默认 `~/.local/share/screentime`）、`flock` 单实例、`pthread`；“私有文件”用 0700 / 0600 表达 Windows 的隐藏属性 |
+| `CMakeLists.txt` | `st_platform` 静态库，按 OS 选源文件 | app 和单测都链它；Windows 多链 `bcrypt/shell32/ole32`，POSIX 用 `Threads::Threads` |
+| `test/unit/platform_test.c` | 平台层自己的单测（~35 项） | 时间 / 随机数 / 环境变量 / 路径 / 文件往返 / 单实例两把锁 / 线程 join 与超时 / OS 字符串。scratch 目录用 CWD 相对路径 —— `build/` 是 gitignore 的，CI 的新 workspace 里不存在，写进去会假失败 |
+| 已改的调用点 | `main.c`（单实例、视觉线程、OS 版本日志、exe 路径）、`util.c`（exe 目录、建目录、日期戳）、`passwd.c`（随机数）、`media.c`（线程、`ST_FAKE_MEDIA*`、开关文件）、`vision.c`（读截图字节）、`ui_awtk.c`（模型列表线程） | 棘轮 421 → 406：crypto 组 2→0，paths/time/threads 组 224→211 |
+| `test/smoke.ps1` | 本地和 CI 共用的冒烟：沙箱目录里跑真 exe，查 `code=0x`、查启动标记、进程还活着才算过 | CI 里那段内联冒烟已换成调这个脚本，少一份会漂移的副本 |
+| `tools/win32_ratchet.ps1` | 棘轮口径改成下面两条硬规定 | 不改会被自己骗 |
+
+**棘轮为什么必须改口径**：把 Win32 从 `src/*.c` 挪进 `src/platform/win32/` 会让计数“下降”，那是自己骗自己。
+现在 `src/platform/` 不计入棘轮总数（它本来就是唯一允许写 OS 代码的地方），但**接口头**受硬检查：
+`src/platform/platform.h` 里不许出现 `windows.h` / `unistd.h` / `pthread.h` / `sys/stat.h` / `fcntl.h` / `wchar.h` / `time.h`，
+也不许 `HWND` / `CRITICAL_SECTION` / `LARGE_INTEGER` / `HANDLE` / `DWORD` 这类类型。这条挂了意味着“OS 类型漏进接口了”，
+那种错误平时看不出来，只在 Linux 编译时才炸。
+
+**踩到的坑**：
+
+1. 线程 join 超时之后必须把句柄收回来：Windows 上 `WaitForSingleObject` 超时后不 `CloseHandle` 就是每超时一次漏一个；
+   POSIX 上超时后把线程 detach。现在 `StThreadJoin(t, ms)` 两种情况都收干净。
+2. `_beginthreadex` 失败返回 0；线程退出码也不能等于 `STILL_ACTIVE`(259)，否则 join 会以为它还在跑。
+3. 手写编译脚本要跟着加平台源文件：`test/run_cfg_roundtrip.ps1` 编 `passwd.c`/`util.c`，没加
+   `src/platform/win32/platform_win32.c` 就报 `undefined reference to StRandomBytes`。
+4. `passwd.c` 的 `BCryptGenRandom` 换成 `StRandomBytes()` 之后，crypto 组真的归零了（只剩 `src/platform/win32/` 里用）。
+
+**验证过的**：单测 `检查 292 项，失败 0 项`；`cfgcompat` 一致；`cfg_roundtrip` 全绿；`test/smoke.ps1` 用
+`out/cmake_soft/ScreenTime.exe` 跑通（默认配置生成、视频检测线程、AWTK 界面、进入主循环，都正常，无 `code=0x`）。
+
+**P2 没做（P2c）**：`config.c`、`logger.c`、`util.c` 里的 `CreateFileW`/`ReadFile`/`GetFileAttributesW`/`FindFirstFileW`
+（剩下 211 处里的大头）。做法：`Config*` 的 path 参数从 `WCHAR*` 改成 UTF-8 `char*`，读写走
+`StFileRead`/`StFileWriteAtomicPrivate`，日志追加需要给平台层补一个 `StFileAppend`。有 `cfg_roundtrip`
+兜底，改起来有底 —— 这块**没做**，别以为 P2 已经完了。
+
+---
+
 ## 4. Wayland 锁屏：到底能做到什么（P6 展开）
 
 Wayland 没有"抓键盘"这个全局接口，所以不能直接搬 `XGrabKeyboard`。但有两个协议组合起来能
@@ -339,7 +380,8 @@ portal 能部分绕，但代价是把锁屏强度降成"用户每次同意"。�
 2. ~~**P3 提前**（它最危险）：换掉 CNG，先写往返测试~~ ✅ 加解密已做完（见 §3.6）。
    没拿真实 `config.dat` 做金样（里面是用户数据，不能进仓库），而是用 `tools/goldencfg.py`
    独立实现生成金样 + `cfgcompat` 直接对 CNG 和真文件跑一次，两个方向都钉住了。
-3. **下一步：P2**（路径/单调时钟/线程/flock 单实例）→ **P3b**（WinHTTP → 可移植 HTTPS）→ **P4 → P5**。
+3. **下一步：P2c**（`config.c`/`logger.c` 文件 IO + `Config*` 路径改 UTF-8 `char*`）→ **P3b**（WinHTTP →
+   可移植 HTTPS，79 处）→ **P4**（窗口/托盘/置顶）→ **P5**（截图）→ **P6**（输入/锁屏，见 §4）。
 4. **P6** 锁屏（X11 先，Wayland 紧跟着），**P7** 媒体，**P8** 打包（deb/AppImage）：P4 完成就能出“只有计时+提醒”的 deb，先给自己用。
 5. 容器加 MAC（HMAC-SHA256，`ST_BLOB_VER=2`，仍读 v1）—— 顺手在 P4 前后做都行，但一定要先定
    “v1 继续可读”这个约束再动。

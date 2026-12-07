@@ -16,6 +16,7 @@
 #include "media.h"
 #include "ui.h"
 #include "core/session.h"
+#include "platform/platform.h"
 
 /* ---------------- 全局状态 ---------------- */
 Config  g_cfg;
@@ -52,35 +53,18 @@ void SetInitStage(const WCHAR *stage)
 
 /* 未处理异常：把异常码、出错地址、所属模块和当前阶段写进日志再让系统继续处理。
    远程机器上"启动了但看不到进程"时，靠这一行就能知道是崩在哪一步、崩在哪个 DLL。 */
-/* 系统版本：GetVersionEx 会被"兼容性垫片"骗成 6.2，改用 ntdll!RtlGetVersion 取真实版本 */
+/* 系统版本：取真实版本号的事交给平台层（StOsDescribe）。
+ * 以前这里自己拿 ntdll!RtlGetVersion，因为 GetVersionEx 会被兼容性垫片骗成 6.2；
+ * 那些细节现在只在 src/platform/win32/ 里出现一次。 */
 static void LogOsVersion(void)
 {
-    typedef LONG (WINAPI *RtlGetVersionFn)(PRTL_OSVERSIONINFOW);
-    RTL_OSVERSIONINFOW vi;
-    BOOL got = FALSE;
-
-    ZeroMemory(&vi, sizeof(vi));
-    vi.dwOSVersionInfoSize = sizeof(vi);
-    {
-        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        if (ntdll) {
-            RtlGetVersionFn fn = (RtlGetVersionFn)(void *)GetProcAddress(ntdll, "RtlGetVersion");
-            if (fn && fn(&vi) == 0) got = TRUE;
-        }
+    char os[160];
+    WCHAR w[256];
+    w[0] = 0;
+    if (StOsDescribe(os, (int)sizeof os)) {
+        Utf8ToW(os, w, (int)(sizeof w / sizeof w[0]));
+        LogEventW(L"系统：%s", w);
     }
-    if (!got) {
-        OSVERSIONINFOW os;
-        ZeroMemory(&os, sizeof(os));
-        os.dwOSVersionInfoSize = sizeof(os);
-        if (GetVersionExW(&os)) {
-            vi.dwMajorVersion = os.dwMajorVersion;
-            vi.dwMinorVersion = os.dwMinorVersion;
-            vi.dwBuildNumber = os.dwBuildNumber;
-        }
-    }
-    LogEventW(L"系统：Windows %lu.%lu.%lu（%d 位程序）",
-              (unsigned long)vi.dwMajorVersion, (unsigned long)vi.dwMinorVersion,
-              (unsigned long)vi.dwBuildNumber, (int)(sizeof(void *) * 8));
 }
 
 static LONG WINAPI OnUnhandledException(EXCEPTION_POINTERS *ep)
@@ -103,14 +87,14 @@ static LONG WINAPI OnUnhandledException(EXCEPTION_POINTERS *ep)
 HINSTANCE g_hInst = NULL;
 
 static ULONG_PTR g_gdiToken = 0;
-static HANDLE    g_visionThread = NULL;
+static StThread    g_visionThread = NULL;
 static volatile LONG g_stop = 0;
 static int       g_cfgLoadSrc = 0;   /* ConfigLoad 的返回码，用于启动日志 */
 
 /* ---------------- 会话计时 ---------------- */
 void SessionReset(LONGLONG lenMs, const WCHAR *reason)
 {
-    LONGLONG now = (LONGLONG)GetTickCount64();
+    LONGLONG now = (LONGLONG)StNowMs();
     StSessInit(&g_sess, now, lenMs);
     InterlockedExchange64(&g_pendingPenaltyMs, 0);
     LogEventW(L"新的使用会话开始：允许 %lld 分钟（%s）", lenMs / 60000, reason ? reason : L"");
@@ -136,7 +120,7 @@ void SessionTick(void)
     LONGLONG now;
     static LONGLONG lastCleanup = 0;
 
-    now = (LONGLONG)GetTickCount64();
+    now = (LONGLONG)StNowMs();
 
     /* 每小时清一次旧截图（只删"超过保留天数"和"超过总量上限"的，逐天整删） */
     if (lastCleanup == 0 || (now - lastCleanup) >= 3600LL * 1000LL) {
@@ -201,7 +185,7 @@ void SessionTick(void)
 }
 
 /* ---------------- 截图 + 模型识别线程 ---------------- */
-static unsigned int __stdcall VisionThread(void *arg)
+static int VisionThread(void *arg)
 {
     (void)arg;
 
@@ -210,7 +194,7 @@ static unsigned int __stdcall VisionThread(void *arg)
         int wantCapture, wantModel;
         if (interval < 5) interval = 5;
         for (int i = 0; i < interval * 2 && !g_stop; i++)
-            Sleep(500);
+            StSleepMs(500);
         if (g_stop) break;
 
         /* 截图总开关；只留截图不识别、或只识别不留图，都算"要截图" */
@@ -241,7 +225,7 @@ static unsigned int __stdcall VisionThread(void *arg)
             continue;
         }
 
-        InterlockedExchange64(&g_lastShotTick, (LONGLONG)GetTickCount64());
+        InterlockedExchange64(&g_lastShotTick, (LONGLONG)StNowMs());
         StringCchCopyW(g_lastShotFile, 512, file);
 
         WCHAR rel[MAX_PATH];
@@ -457,9 +441,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nS
 
     SetProcessDPIAware();
 
-    /* 单实例：已在运行时，让已运行实例把窗口显示出来（用于隐藏模式下家长重新打开设置） */
-    HANDLE mutex = CreateMutexW(NULL, TRUE, L"Local\\ScreenTimeSingleInstance");
-    if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+    /* 单实例：已在运行时，让已运行实例把窗口显示出来（用于隐藏模式下家长重新打开设置）。
+     * 锁本身在平台层：Windows 上还是原来那个命名互斥体 Local\\ScreenTimeSingleInstance，
+     * Linux/macOS 上是 AppDir 里的 flock 锁文件（崩溃也会自动释放）。 */
+    StSingle single;
+    if (!StSingleAcquire(&single, "ScreenTimeSingleInstance")) {
         HWND other = FindWindowW(L"ScreenTimeStatus", NULL);
         if (other) PostMessageW(other, WM_SHOWREQ, 0, 0);
         else MessageBoxW(NULL, L"屏幕使用时间管理已在运行中。", L"ScreenTime",
@@ -505,8 +491,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nS
     LogInit(g_logDir);
     SetUnhandledExceptionFilter(OnUnhandledException);
     {
-        WCHAR exePath[MAX_PATH] = L"?";
-        GetModuleFileNameW(NULL, exePath, MAX_PATH);
+        WCHAR exePath[512] = L"?";
+        char exeU8[1024];
+        if (StExePath(exeU8, (int)sizeof exeU8)) Utf8ToW(exeU8, exePath, (int)(sizeof exePath / sizeof exePath[0]));
         LogEventW(L"ScreenTime %s 启动：%s", ST_VERSION, exePath);
         LogOsVersion();
     }
@@ -603,17 +590,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nS
     }
     SetInitStage(L"界面就绪，进入主循环");
 
-    g_lastInputTick = (LONGLONG)GetTickCount64();
+    g_lastInputTick = (LONGLONG)StNowMs();
 
     /* 线程常驻：内部每轮重新读 g_cfg 的开关，所以界面上改了开关立刻生效 */
-    g_visionThread = (HANDLE)_beginthreadex(NULL, 0, VisionThread, NULL, 0, NULL);
+    g_visionThread = StThreadStart(VisionThread, NULL);
 
     UiRun();
 
     InterlockedExchange(&g_stop, 1);
     if (g_visionThread) {
-        WaitForSingleObject(g_visionThread, 3000);
-        CloseHandle(g_visionThread);
+        StThreadJoin(g_visionThread, 3000);   /* 最多等 3 秒；超时也会释放句柆 */
+        g_visionThread = NULL;
     }
 
     UiShutdown();
@@ -622,6 +609,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nS
     LogEventW(L"ScreenTime 退出");
     LogClose();
     if (g_gdiToken) GdiplusShutdown(g_gdiToken);
-    if (mutex) CloseHandle(mutex);
+    StSingleRelease(&single);
     return 0;
 }

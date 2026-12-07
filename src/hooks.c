@@ -1,5 +1,6 @@
 #include "hooks.h"
 #include "appstate.h"
+#include "platform/platform.h"
 
 static HHOOK g_kbHook = NULL;
 static HHOOK g_msHook = NULL;
@@ -29,7 +30,7 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wp, LPARAM lp)
 {
     if (code >= 0) {
         KBDLLHOOKSTRUCT *k = (KBDLLHOOKSTRUCT *)lp;
-        InterlockedExchange64(&g_lastInputTick, (LONGLONG)GetTickCount64());
+        InterlockedExchange64(&g_lastInputTick, (LONGLONG)StNowMs());
 
         if (g_hookLocked && g_hookBlock &&
             (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN || wp == WM_KEYUP || wp == WM_SYSKEYUP)) {
@@ -58,7 +59,7 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wp, LPARAM lp)
 static LRESULT CALLBACK MsProc(int code, WPARAM wp, LPARAM lp)
 {
     if (code >= 0)
-        InterlockedExchange64(&g_lastInputTick, (LONGLONG)GetTickCount64());
+        InterlockedExchange64(&g_lastInputTick, (LONGLONG)StNowMs());
     return CallNextHookEx(g_msHook, code, wp, lp);
 }
 

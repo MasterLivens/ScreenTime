@@ -82,8 +82,16 @@ function Get-CodeOnly([string]$path) {
   return $t
 }
 
+# src\core\      must stay platform-free (checked below).
+# src\platform\  is the designated container for OS-specific code, so it is NOT
+#                part of the ratchet total -- that number measures how much
+#                Win32 is still leaking into the app layers. The *interface*
+#                src\platform\platform.h must stay OS-neutral (checked below),
+#                and the seam's own count is printed so growth there is visible.
 $files = @(Get-ChildItem -Path (Join-Path $root 'src') -Recurse -Include '*.c','*.h' |
-           Where-Object { $_.FullName -notmatch '\\src\\core\\' })
+           Where-Object { $_.FullName -notmatch '\\src\\core\\' -and
+                          $_.FullName -notmatch '\\src\\platform\\' })
+$platFiles = @(Get-ChildItem -Path (Join-Path $root 'src\platform') -Recurse -Include '*.c')
 $code = @{}
 foreach ($f in $files) { $code[$f.FullName] = Get-CodeOnly $f.FullName }
 
@@ -107,15 +115,33 @@ foreach ($f in $coreFiles) {
   }
 }
 
+# the platform seam's own count: informational, deliberately not ratcheted
+$allPattern = '\b(' + ((($groups.Values | ForEach-Object { $_ }) -join '|')) + ')\b'
+$platTotal = 0
+foreach ($f in $platFiles) { $platTotal += ([regex]::Matches((Get-CodeOnly $f.FullName), $allPattern)).Count }
+
 Write-Host ''
-Write-Host 'Win32 references under src\ (src\core excluded, comments stripped):'
+Write-Host 'Win32 references under src\ (src\core + src\platform excluded, comments stripped):'
 foreach ($name in $counts.Keys) {
   Write-Host ('  {0,-30} {1,5}' -f $name, $counts[$name])
 }
-Write-Host ('  {0,-30} {1,5}' -f 'TOTAL', $total)
+Write-Host ('  {0,-30} {1,5}' -f 'TOTAL (ratcheted)', $total)
+Write-Host ('  {0,-30} {1,5}' -f 'src\platform\ (the seam)', $platTotal)
 Write-Host ''
 $coreNames = ($coreFiles | ForEach-Object { $_.Name }) -join ' '
 Write-Host ('core purity checked: {0} files: {1}' -f $coreFiles.Count, $coreNames)
+
+# The platform *interface* is included by app code all over the place, so it has
+# to stay OS-neutral: HANDLE / HWND / pthread_* / dirent in platform.h would leak
+# straight back into main.c and we would be back where we started.
+$iface = Join-Path $root 'src\platform\platform.h'
+if (Test-Path $iface) {
+  $t = Get-CodeOnly $iface
+  foreach ($bad in @('#\s*include\s*[<"](windows|awtk|unistd|dirent|pthread)','\bHWND\b','\bHANDLE\b','\bLONGLONG\b','__declspec','\bBCrypt','\bWinHttp','\bpthread_')) {
+    if ([regex]::IsMatch($t, $bad)) { $coreViolations += ("platform.h: {0}" -f $bad) }
+  }
+  Write-Host 'platform interface purity checked: src\platform\platform.h'
+}
 
 $ok = $true
 if ($coreViolations.Count -gt 0) {
