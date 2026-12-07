@@ -218,6 +218,23 @@ jobs:
             Write-Host "OK: $lib"
           }
 
+      - name: Config/crypto gates (P3)
+        shell: pwsh
+        run: |
+          # P3 swapped CNG (BCrypt PBKDF2 + AES-CBC) for the portable implementation in
+          # src/core/crypto.c + src/core/blob.c. Getting this wrong means users lose their
+          # config.dat and their parent password, so the compatibility proof must be in CI,
+          # not only run by hand:
+          #   * ctest here covers the golden fixtures (Python-generated) for SHA/HMAC/
+          #     PBKDF2/AES-CBC and the STCF container,
+          #   * run_cfgcompat.ps1 compares the portable code against real CNG byte for byte
+          #     and cross-opens blobs in both directions,
+          #   * run_cfg_roundtrip.ps1 drives the real product path (ConfigSave/ConfigLoad/
+          #     PwVerify) and checks every field survives plus corrupt files are rejected.
+          ctest --test-dir build/cmake_gl --output-on-failure
+          ./test/run_cfgcompat.ps1
+          ./test/run_cfg_roundtrip.ps1
+
       - name: Smoke test (best effort; runner has no interactive desktop)
         continue-on-error: true
         shell: pwsh

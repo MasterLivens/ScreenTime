@@ -160,9 +160,9 @@ ctest --test-dir build\app_gl --output-on-failure             # 只跑 src\core 
 
 | target | 内容 | 平台 |
 | --- | --- | --- |
-| `st_core` | `src\core\*.c` → 静态库（计时/惩罚/模型 JSON/颜色令牌） | **Win / Linux / macOS 都要能编**（不碰 `windows.h`、不碰 AWTK） |
+| `st_core` | `src\core\*.c` → 静态库（计时/惩罚/模型 JSON/颜色令牌/**加解密 + config.dat 容器**） | **Win / Linux / macOS 都要能编**（不碰 `windows.h`、不碰 AWTK、不碰 CNG） |
 | `st_core_tests` | `test\unit`，`ctest` 跑 | 三平台 |
-| `screentime` | 主程序（AWTK UI） | 目前仅 Windows（`src\*.c` 里还有 444 处 Win32 引用，见 §10 棘轮） |
+| `screentime` | 主程序（AWTK UI） | 目前仅 Windows（`src\*.c` 里还有 421 处 Win32 引用，见 §10 棘轮） |
 | `screentime_launcher` | GL/soft 探测启动器 | Windows |
 | `uipreview` | 界面预览壳（`build.ps1 -Preview`） | Windows |
 
@@ -399,8 +399,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\make_installer.p
 
 ### 4.1 密码怎么存、怎么换
 
-* 比较密码用 **PBKDF2-HMAC-SHA256（CNG `BCryptDeriveKeyPBKDF2`）+ 16 字节随机盐 + 20000 次迭代**，
-  常量时间比较；明文只在内存里存在几毫秒（用完 `SecureZeroMemory` 清零），**永不落盘**。
+* 比较密码用 **PBKDF2-HMAC-SHA256 + 16 字节随机盐 + 20000 次迭代**，常量时间比较；明文只在内存里存在几毫秒
+  （用完清零），**永不落盘**。算法实现在 `src\core\crypto.c`（可移植，三平台同一份代码），
+  以前用的是 CNG `BCryptDeriveKeyPBKDF2`，换过来时逐字节对过（见 §4.3）。
+  现在只有「取随机数」还走 CNG（`BCryptGenRandom`），那是平台层的事。
 * **换密码**：程序里 →「家长设置」→ 输密码进入 → 点 **「识别与密码」** → 在「新密码 / 确认新密码」里各输一遍
   （至少 4 位，两次必须一致）→ 点「保存」。界面会立刻生成新的哈希写进 `config.dat`，
   **改完立即生效、不用重启**：存完就能用新密码过家长验证，也能用来解锁。
@@ -423,6 +425,50 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\make_installer.p
 
 进入设置界面时窗口会临时放大；取消/保存后自动缩回右下角的状态窗口，尺寸不会“带回去”。
 锁屏触发时如果正停在设置界面，会自动退出设置界面再锁屏。
+
+### 4.3 config.dat 的加解密（P3：自己实现，不用 CNG / 不用 OpenSSL）
+
+`config.dat` 是一个**固定字节格式**的密封容器，格式已经冻结，改一个字节老用户的配置和家长密码就全废：
+
+| 偏移 | 长度 | 内容 |
+|---|---|---|
+| 0 | 4 | magic `STCF` |
+| 4 | 4 | 版本 = 1（小端） |
+| 8 | 4 | PBKDF2 迭代次数 = 12000（小端） |
+| 12 | 16 | 盐 |
+| 28 | 16 | AES IV |
+| 44 | … | AES-256-CBC + PKCS#7 密文（明文是 UTF-8 的 `key = value` 文本） |
+
+实现只在一处：`src\core\blob.c`（容器）+ `src\core\crypto.c`（SHA-256 / HMAC / PBKDF2 / AES-256-CBC）。
+**为什么不链 OpenSSL / mbedtls / CNG**：跨平台要的是「三平台解出来的字节完全一样」，多一套实现就多一处对不上的可能；
+自己这一份有标准向量、金样文件和 CNG 互操作测试钉着，也不用给 deb / AppImage 增加运行时依赖。
+随机盐/IV 仍向平台要（`PwRandomSalt`）。
+
+三条测试（改这块代码任何一处都得全跑）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File test/run_unit.ps1        # SHA/HMAC/PBKDF2/AES 标准向量 + STCF 金样
+powershell -NoProfile -ExecutionPolicy Bypass -File test/run_cfgcompat.ps1   # 和 CNG 字节级一致 + 双向互解
+powershell -NoProfile -ExecutionPolicy Bypass -File test/run_cfg_roundtrip.ps1  # 走 ConfigSave/ConfigLoad/PwVerify 真路径
+# 再拿这台机器上真实的 config.dat 验一次（只打印长度和键名，不打印值）：
+powershell -NoProfile -ExecutionPolicy Bypass -File test/run_cfgcompat.ps1 -ConfigFile "$env:LOCALAPPDATA\ScreenTime\config.dat"
+```
+
+金样不是我们自己封的，是 `tools\goldencfg.py`（用 Python 独立实现的 PBKDF2 + AES）封出来的，
+C 代码必须解得开、并且用同样的盐/IV 重新密封要能**逐字节复现**；`test\unit\blob_test.c` 由
+`tools\gen_blob_test.py` 生成。改格式时记得重新生成。
+
+踩过的三个坑，记在这：
+
+1. **CNG 对坏填充很宽松**：改过盐的 blob，CNG 会「解」成一堆乱码交给上层，我们的实现按 PKCS#7
+   严格校验、直接判解不开（`ConfigLoad` 返回 0，上层退回默认值）。合法文件两边完全一致，
+   只有已经坏掉的文件行为不同 —— 这是变好了，但别当成回归。
+2. **CBC 没有 MAC**：只改最后一下密文字节，填充可能仍然合法，明文尾巴变乱码而已。所以现在
+   **不能**断言「随便篡改必定失败」。要做真正的完整性，得给容器加 HMAC（`ST_BLOB_VER` 升到 2，
+   并且继续能读 v1），已列入移植计划待办。
+3. **`config.dat` 是隐藏文件**（`WriteAllHidden`），CRT 的 `fopen("wb")` 打不开隐藏文件，报的是
+   `EACCES`/`ERROR_ACCESS_DENIED`，看着像「被杀软占用」。测试里要先 `SetFileAttributesW(..., FILE_ATTRIBUTE_NORMAL)`。
+   还有：跑集成测试的脚本会先删掉旧 exe 再编译，不然编译失败时会跑到上一次的二进制，骗人。
 
 ## 5. 产物
 
@@ -776,13 +822,14 @@ git add -A; git commit -m "..."  # 提交
 |---|---|---|
 | `core-tests` | **ubuntu / macos / windows 三平台矩阵** | 不拉子模块：用 `test/unit/CMakeLists.txt` 编 `src\core\` 的单元测试并 `ctest` 跑 → 再跑 `tools\win32_ratchet.ps1`（Win32 引用数只准降不准升，`src\core\` 被 windows.h/AWTK 污染也直接失败） |
 | `awtk` | **ubuntu / macos / windows 三平台矩阵** | 拉子模块 → `build_awtk.ps1 -Backend soft` 编出 AWTK（AGGE 软件渲染，不依赖显卡）→ 上传 `awtk.dll` / `libawtk.so` / `libawtk.dylib` |
-| `app-windows` | windows-latest（MSYS2 mingw64） | 编 GL + 软渲染两套 AWTK → `build.ps1`（**走 CMake**）编两套程序 + 启动器 → 断言 `build/cmake_gl|soft/libst_core.a` 存在（证明真用了 CMake，没静默回退到旧 gcc 路，P1 门）→ 冒烟测试（软渲染版）→ 上传产物 |
+| `app-windows` | windows-latest（MSYS2 mingw64） | 编 GL + 软渲染两套 AWTK → `build.ps1`（**走 CMake**）编两套程序 + 启动器 → 断言 `build/cmake_gl|soft/libst_core.a` 存在（证明真用了 CMake，没静默回退到旧 gcc 路，P1 门）→ **P3 加解密门：`ctest` + `test\run_cfgcompat.ps1`（与 CNG 字节级一致）+ `test\run_cfg_roundtrip.ps1`（产品真路径）** → 冒烟测试（软渲染版）→ 上传产物 |
 
-### 10.0 先说单元测试（P0已做完）
+### 10.0 先说单元测试（P0 / P3 已做完）
 
 `src\core\` 是从界面里拆出来的**无平台依赖层**（不含 `windows.h`、不含 AWTK），里面是四块最容易
 改错又最难手工验证的逻辑：会话计时状态机（空闲/观影/warn/锁屏）、惩罚规则（提前解锁扣时 /
-密码错误加罚时）、模型列表 JSON 解析、颜色令牌 + WCAG 对比度。现在 130 项断言，三平台都能编：
+密码错误加罚时）、模型列表 JSON 解析、颜色令牌 + WCAG 对比度，以及 P3 加进来的 SHA-256 / HMAC / PBKDF2 / AES-256-CBC
+和 `config.dat` 容器（金样由 `tools\goldencfg.py` 独立生成，见 §4.3）。现在 189 项断言，三平台都能编：
 
 ```powershell
 # Windows（gcc，不依赖 AWTK）
@@ -808,8 +855,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\win32_ratchet.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\win32_ratchet.ps1 -Update
 ```
 
-当前基线 `docs\porting\win32-baseline.txt = 444`（注释剔掉后数，按工作包分组统计：窗口/托盘 53、
-路径/线程 224、加密 25、HTTP 79、截屏 5、输入/锁屏 12、媒体 11、其他 35）。之前粗算的“255 处
+当前基线 `docs\porting\win32-baseline.txt = 421`（注释剔掉后数，按工作包分组统计：窗口/托盘 53、
+路径/线程 224、**加密 2**（P3 从 25 降下来的，只剩 `passwd.c` 里取随机数的 `BCryptGenRandom`）、HTTP 79、截屏 5、输入/锁屏 12、媒体 11、其他 35）。之前粗算的“255 处
 Win32 调用点”是另一个口径（只数调用），两个数字不必对齐，**棘轮只看趋势：只准降不准升**。
 
 ### 10.1 剩下的平台层

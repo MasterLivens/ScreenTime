@@ -27,12 +27,16 @@ $sources = @(
     'src/core/policy.c',
     'src/core/model_list.c',
     'src/core/tokens.c',
+    'src/core/crypto.c',
+    'src/core/blob.c',
     'test/unit/tinytest.c',
     'test/unit/main.c',
     'test/unit/session_test.c',
     'test/unit/policy_test.c',
     'test/unit/model_list_test.c',
-    'test/unit/tokens_test.c'
+    'test/unit/tokens_test.c',
+    'test/unit/crypto_test.c',
+    'test/unit/blob_test.c'
 )
 
 New-Item -ItemType Directory -Force -Path 'out/unit' | Out-Null

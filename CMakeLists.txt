@@ -57,6 +57,8 @@ add_library(st_core STATIC
   src/core/policy.c
   src/core/model_list.c
   src/core/tokens.c
+  src/core/crypto.c
+  src/core/blob.c
 )
 target_include_directories(st_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if (NOT MSVC)

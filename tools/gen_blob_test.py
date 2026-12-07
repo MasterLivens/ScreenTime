@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+生成 test/unit/blob_test.c 里的金样块（kPlain / kBlobGoldenHex）。
+
+  python tools/gen_blob_test.py            # 重新生成整个 test/unit/blob_test.c
+
+金样由 tools/goldencfg.py（纯 Python，独立于 C 的那套实现）密封：
+PBKDF2 走 hashlib，AES 是自己按 FIPS-197 实现的。C 侧解不开金样 = 容器格式或
+算法被改坏 = 现网用户的 config.dat 会打不开，所以 CI 必须先红。
+
+真要改格式（加版本、换算法）时：先改 blob.h/blob.c，再跑这个脚本，
+并且必须保留对老版本 blob 的读取路径 —— 否则就是丢用户配置。
+"""
+import io
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import goldencfg as g  # noqa: E402
+
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'test', 'unit', 'blob_test.c')
+
+HEADER = b'''/* =====================================================================
+ * src/core/blob.c \xe7\x9a\x84\xe5\x8d\x95\xe6\xb5\x8b\xef\xbc\x9aconfig.dat \xe7\x9a\x84\xe5\xae\xb9\xe5\x99\xa8\xe6\xa0\xbc\xe5\xbc\x8f
+ *
+ * \xe9\x87\x91\xe6\xa0\xb7\xef\xbc\x88kBlobGoldenHex\xef\xbc\x89\xe4\xb8\x8d\xe6\x98\xaf C \xe8\x87\xaa\xe5\xb7\xb1\xe7\xae\x97\xe7\x9a\x84\xef\xbc\x8c\xe6\x98\xaf tools/goldencfg.py\xef\xbc\x88\xe7\xba\xaf Python\xe3\x80\x81\xe5\x8f\xa6\xe4\xb8\x80\xe5\xa5\x97
+ * \xe7\x8b\xac\xe7\xab\x8b\xe5\xae\x9e\xe7\x8e\xb0\xef\xbc\x89\xe5\xaf\x86\xe5\xb0\x81\xe7\x9a\x84\xe3\x80\x82C \xe8\xa7\xa3\xe4\xb8\x8d\xe5\xbc\x80 = \xe6\xa0\xbc\xe5\xbc\x8f\xe6\x88\x96\xe7\xae\x97\xe6\xb3\x95\xe8\xa2\xab\xe6\x94\xb9\xe5\x9d\x8f =
+ * "\xe7\x8e\xb0\xe7\xbd\x91\xe7\x94\xa8\xe6\x88\xb7\xe7\x9a\x84 config.dat \xe6\x89\x93\xe4\xb8\x8d\xe5\xbc\x80"\xe9\x82\xa3\xe7\xa7\x8d\xe4\xba\x8b\xe6\x95\x85\xe3\x80\x82
+ *
+ * \xe8\xbf\x99\xe4\xb8\xaa\xe6\x96\x87\xe4\xbb\xb6\xe7\x94\xb1 tools/gen_blob_test.py \xe7\x94\x9f\xe6\x88\x90\xe2\x80\x94\xe2\x80\x94\xe6\x94\xb9\xe9\x87\x91\xe6\xa0\xb7\xe8\xaf\xb7\xe6\x94\xb9\xe8\x84\x9a\xe6\x9c\xac\xef\xbc\x8c\xe5\x88\xab\xe6\x89\x8b\xe6\x94\xb9\xe5\x8d\x81\xe5\x85\xad\xe8\xbf\x9b\xe5\x88\xb6\xe3\x80\x82
+ * ===================================================================== */
+#include "tinytest.h"
+#include "core/blob.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* \xe5\x92\x8c src/crypt.c \xe7\x9a\x84 kSecret \xe4\xb8\x80\xe8\x87\xb4\xef\xbc\x88\xe6\x8d\xa2\xe4\xba\x86\xe5\x86\x85\xe7\xbd\xae\xe5\x8f\xa3\xe4\xbb\xa4\xef\xbc\x8c\xe8\xbf\x99\xe9\x87\x8c\xe5\xbd\x93\xe5\x9c\xba\xe7\xba\xa2\xef\xbc\x89 */
+static const char kSecret[] = "ScreenTime/cfg/v1/9f2c7a41b8e35d60";
+
+/* \xe9\x87\x91\xe6\xa0\xb7\xe7\x94\xa8\xe5\x9b\xba\xe5\xae\x9a\xe7\x9b\x90/IV\xef\xbc\x8c\xe6\x89\x80\xe4\xbb\xa5\xe5\xaf\x86\xe5\xb0\x81\xe7\xbb\x93\xe6\x9e\x9c\xe4\xb9\x9f\xe6\x98\xaf\xe7\xa1\xae\xe5\xae\x9a\xe6\x80\xa7\xe7\x9a\x84\xef\xbc\x8c\xe8\x83\xbd\xe9\x80\x90\xe5\xad\x97\xe8\x8a\x82\xe6\xaf\x94\xe5\xaf\xb9 */
+static const unsigned char kSalt[16] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f
+};
+static const unsigned char kIv[16] = {
+    0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+    0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff
+};
+
+'''
+
+TAIL = b'''
+static int HexToBin(const char *hex, unsigned char *out, int cap)
+{
+    int n = 0;
+    while (hex[2 * n] && hex[2 * n + 1]) {
+        char ch = hex[2 * n], cl = hex[2 * n + 1];
+        int hi = (ch <= '9') ? ch - '0' : ((ch | 0x20) - 'a' + 10);
+        int lo = (cl <= '9') ? cl - '0' : ((cl | 0x20) - 'a' + 10);
+        if (hi < 0 || hi > 15 || lo < 0 || lo > 15 || n >= cap) break;
+        out[n++] = (unsigned char)((hi << 4) | lo);
+    }
+    return n;
+}
+
+void BlobTestsRun(void)
+{
+    unsigned char golden[512];
+    int goldenLen = HexToBin(kBlobGoldenHex, golden, (int)sizeof golden);
+    int plainLen = (int)strlen(kPlain);
+
+    TT_CASE("blob: \xe5\xa4\xb4\xe9\x83\xa8/\xe8\xaf\x86\xe5\x88\xab");
+    TT_EQI(goldenLen, 236, "\xe9\x87\x91\xe6\xa0\xb7 236 \xe5\xad\x97\xe8\x8a\x82\xef\xbc\x8844 \xe5\xa4\xb4 + 192 \xe5\xaf\x86\xe6\x96\x87\xef\xbc\x89");
+    TT_OK(StBlobIsSealed(golden, goldenLen), "STCF \xe8\xae\xa4\xe5\xbe\x97\xe5\x87\xba\xe6\x9d\xa5");
+    TT_OK(!StBlobIsSealed(kPlain, plainLen), "\xe6\x98\x8e\xe6\x96\x87\xe9\x85\x8d\xe7\xbd\xae\xe4\xb8\x8d\xe7\xae\x97\xe5\xb0\x81\xe5\xaf\x86\xef\xbc\x88\xe8\x80\x81\xe7\x89\x88\xe6\x9c\xac\xe8\xb5\xb0\xe8\xbf\x99\xe6\x9d\xa1\xe8\xb7\xaf\xef\xbc\x89");
+    TT_OK(!StBlobIsSealed(golden, ST_BLOB_HDR), "\xe5\x8f\xaa\xe6\x9c\x89\xe5\xa4\xb4\xe9\x83\xa8\xe9\x95\xbf\xe5\xba\xa6\xe4\xb8\x8d\xe7\xae\x97\xe5\xb0\x81\xe5\xaf\x86");
+    TT_OK(!StBlobIsSealed(NULL, goldenLen), "NULL \xe4\xb8\x8d\xe5\xb4\xa9");
+
+    {
+        int ver = 0, iter = 0;
+        unsigned char salt[16], iv[16];
+        TT_OK(StBlobHeader(golden, goldenLen, &ver, &iter, salt, iv), "\xe5\xa4\xb4\xe9\x83\xa8\xe8\xa7\xa3\xe6\x9e\x90");
+        TT_EQI(ver, 1, "\xe7\x89\x88\xe6\x9c\xac\xe5\x8f\xb7");
+        TT_EQI(iter, 12000, "\xe8\xbf\xad\xe4\xbb\xa3\xe6\xac\xa1\xe6\x95\xb0\xef\xbc\x88\xe6\x94\xb9\xe4\xba\x86\xe5\xb0\xb1\xe5\x92\x8c\xe8\x80\x81\xe6\x96\x87\xe4\xbb\xb6\xe4\xb8\x8d\xe5\x85\xbc\xe5\xae\xb9\xef\xbc\x89");
+        TT_OK(memcmp(salt, kSalt, 16) == 0, "\xe7\x9b\x90");
+        TT_OK(memcmp(iv, kIv, 16) == 0, "IV");
+    }
+
+    TT_CASE("blob: \xe8\xa7\xa3\xe9\x87\x91\xe6\xa0\xb7 = Python \xe9\x82\xa3\xe5\xa5\x97\xe5\xae\x9e\xe7\x8e\xb0\xe5\xaf\x86\xe5\xb0\x81\xe7\x9a\x84\xe5\x86\x85\xe5\xae\xb9");
+    {
+        unsigned char *out = NULL;
+        int outLen = 0;
+        TT_OK(StBlobOpen(kSecret, (int)strlen(kSecret), golden, goldenLen, &out, &outLen),
+              "\xe8\xa7\xa3\xe5\xbc\x80\xe9\x87\x91\xe6\xa0\xb7");
+        TT_EQI(outLen, plainLen, "\xe9\x95\xbf\xe5\xba\xa6\xe4\xb8\x80\xe8\x87\xb4");
+        TT_OK(out && outLen == plainLen && memcmp(out, kPlain, (size_t)plainLen) == 0,
+              "\xe5\x86\x85\xe5\xae\xb9\xe9\x80\x90\xe5\xad\x97\xe8\x8a\x82\xe4\xb8\x80\xe8\x87\xb4\xef\xbc\x88UTF-8\xef\xbc\x8c\xe5\x90\xab\xe4\xb8\xad\xe6\x96\x87\xef\xbc\x89");
+        free(out);
+    }
+
+    TT_CASE("blob: \xe5\xaf\x86\xe5\xb0\x81\xe7\xbb\x93\xe6\x9e\x9c\xe9\x80\x90\xe5\xad\x97\xe8\x8a\x82\xe5\x8f\xaf\xe5\xa4\x8d\xe7\x8e\xb0\xef\xbc\x88\xe9\x92\x89\xe6\xad\xbb\xe6\x95\xb4\xe4\xb8\xaa\xe6\xa0\xbc\xe5\xbc\x8f\xef\xbc\x89");
+    {
+        unsigned char *out = NULL;
+        int outLen = 0;
+        TT_OK(StBlobSealEx(kSecret, (int)strlen(kSecret), kSalt, kIv,
+                           kPlain, plainLen, &out, &outLen), "\xe5\xaf\x86\xe5\xb0\x81");
+        TT_EQI(outLen, goldenLen, "\xe9\x95\xbf\xe5\xba\xa6\xe5\x92\x8c\xe9\x87\x91\xe6\xa0\xb7\xe4\xb8\x80\xe6\xa0\xb7");
+        TT_OK(out && outLen == goldenLen && memcmp(out, golden, (size_t)goldenLen) == 0,
+              "magic/\xe7\x89\x88\xe6\x9c\xac/\xe8\xbf\xad\xe4\xbb\xa3/\xe7\x9b\x90/IV/\xe5\xaf\x86\xe6\x96\x87\xe5\x85\xa8\xe4\xb8\x80\xe8\x87\xb4");
+        free(out);
+    }
+
+    TT_CASE("blob: \xe5\x9d\x8f\xe8\xbe\x93\xe5\x85\xa5\xe5\xbf\x85\xe9\xa1\xbb\xe8\xa7\xa3\xe4\xb8\x8d\xe5\xbc\x80\xef\xbc\x88\xe4\xb8\x8d\xe8\x83\xbd\xe5\x90\x90\xe5\x9e\x83\xe5\x9c\xbe\xe9\x85\x8d\xe7\xbd\xae\xef\xbc\x89");
+    {
+        unsigned char tmp[512];
+        unsigned char *out = NULL;
+        int outLen = 0;
+
+        TT_OK(!StBlobOpen("wrong secret", 12, golden, goldenLen, &out, &outLen),
+              "\xe5\x8f\xa3\xe4\xbb\xa4\xe4\xb8\x8d\xe5\xaf\xb9\xe8\xa7\xa3\xe4\xb8\x8d\xe5\xbc\x80");
+        TT_OK(out == NULL, "\xe5\xa4\xb1\xe8\xb4\xa5\xe6\x97\xb6\xe4\xb8\x8d\xe8\xbf\x94\xe5\x9b\x9e\xe7\xbc\x93\xe5\x86\xb2");
+
+        memcpy(tmp, golden, goldenLen);
+        tmp[goldenLen - 1] ^= 0x01;
+        TT_OK(!StBlobOpen(kSecret, (int)strlen(kSecret), tmp, goldenLen, &out, &outLen),
+              "\xe5\xaf\x86\xe6\x96\x87\xe8\xa2\xab\xe5\x8a\xa8\xe8\xbf\x87 -> \xe8\xa7\xa3\xe4\xb8\x8d\xe5\xbc\x80");
+
+        memcpy(tmp, golden, goldenLen);
+        tmp[4] = 2;
+        TT_OK(!StBlobOpen(kSecret, (int)strlen(kSecret), tmp, goldenLen, &out, &outLen),
+              "\xe7\x89\x88\xe6\x9c\xac\xe4\xb8\x8d\xe8\xae\xa4\xe8\xaf\x86 -> \xe4\xb8\x8d\xe8\xa7\xa3");
+
+        memcpy(tmp, golden, goldenLen);
+        tmp[8] = 1; tmp[9] = 0; tmp[10] = 0; tmp[11] = 0;
+        TT_OK(!StBlobOpen(kSecret, (int)strlen(kSecret), tmp, goldenLen, &out, &outLen),
+              "\xe8\xbf\xad\xe4\xbb\xa3\xe6\xac\xa1\xe6\x95\xb0\xe4\xb8\x8d\xe5\x9c\xa8 [1000,1000000] -> \xe4\xb8\x8d\xe8\xa7\xa3");
+
+        TT_OK(!StBlobOpen(kSecret, (int)strlen(kSecret), golden, goldenLen - 5, &out, &outLen),
+              "\xe6\x88\xaa\xe6\x96\xad\xe8\xbf\x87\xe7\x9a\x84\xe5\xaf\x86\xe6\x96\x87 -> \xe4\xb8\x8d\xe8\xa7\xa3");
+        TT_OK(!StBlobOpen(kSecret, (int)strlen(kSecret), golden, ST_BLOB_HDR, &out, &outLen),
+              "\xe7\xa9\xba\xe5\xaf\x86\xe6\x96\x87 -> \xe4\xb8\x8d\xe8\xa7\xa3");
+    }
+
+    TT_CASE("blob: \xe5\xb0\x8f\xe4\xb8\xb2\xe5\xbe\x80\xe8\xbf\x94 + \xe6\x9c\xab\xe5\xb0\xbe NUL");
+    {
+        static const char small[] = "a = 1\\r\\nb = 2\\r\\n";
+        unsigned char *sealed = NULL, *out = NULL;
+        int sealedLen = 0, outLen = 0;
+        TT_OK(StBlobSealEx(kSecret, (int)strlen(kSecret), kSalt, kIv,
+                           small, (int)strlen(small), &sealed, &sealedLen), "\xe5\xaf\x86\xe5\xb0\x81\xe5\xb0\x8f\xe4\xb8\xb2");
+        TT_EQI(sealedLen, ST_BLOB_HDR + 16, "12 \xe5\xad\x97\xe8\x8a\x82\xe6\x98\x8e\xe6\x96\x87 -> \xe4\xb8\x80\xe5\x9d\x97\xe5\xaf\x86\xe6\x96\x87");
+        TT_OK(StBlobOpen(kSecret, (int)strlen(kSecret), sealed, sealedLen, &out, &outLen),
+              "\xe8\xa7\xa3\xe5\x9b\x9e\xe6\x9d\xa5");
+        TT_EQI(outLen, (int)strlen(small), "\xe9\x95\xbf\xe5\xba\xa6\xe4\xb8\x80\xe8\x87\xb4");
+        TT_OK(out && out[outLen] == 0, "\xe6\x9c\xab\xe5\xb0\xbe\xe8\xa1\xa5\xe4\xba\x86 NUL\xef\xbc\x88\xe8\x80\x81\xe4\xbb\xa3\xe7\xa0\x81\xe7\x94\xa8 strlen\xef\xbc\x89");
+        free(out);
+        free(sealed);
+    }
+}
+'''
+
+
+def c_string_literal(raw: bytes, indent=b'    ') -> bytes:
+    """C 字符串字面量：转义控制字符，UTF-8 字节原样保留（源文件就是 UTF-8）。"""
+    out = bytearray()
+    chunk = bytearray()
+    for b in raw:
+        if b == 0x0a:
+            chunk += b'\\n'
+        elif b == 0x0d:
+            chunk += b'\\r'
+        elif b == 0x22:
+            chunk += b'\\"'
+        elif b == 0x5c:
+            chunk += b'\\\\'
+        elif b < 0x20 or b == 0x7f:
+            chunk += ('\\%03o' % b).encode('ascii')
+        else:
+            chunk.append(b)
+        if len(chunk) >= 64:
+            out += indent + b'"' + bytes(chunk) + b'"\n'
+            chunk = bytearray()
+    out += indent + b'"' + bytes(chunk) + b'"'
+    return out
+
+
+def main():
+    plain = g.FIXTURE_PLAIN.encode('utf-8')
+    blob = g.seal(plain)
+
+    body = bytearray()
+    body += HEADER
+    body += b'static const char kPlain[] =\n'
+    body += c_string_literal(plain) + b';\n\n'
+
+    h = blob.hex().encode('ascii')
+    body += b'static const char kBlobGoldenHex[] =\n'
+    for i in range(0, len(h), 64):
+        body += b'    "' + h[i:i + 64] + b'"\n'
+    body += b'    "";\n'
+    body += TAIL
+
+    with open(OUT, 'wb') as f:
+        f.write(bytes(body))
+    print('wrote %s (%d bytes; blob %d bytes, plain %d bytes)'
+          % (os.path.relpath(OUT), len(body), len(blob), len(plain)))
+
+
+if __name__ == '__main__':
+    main()

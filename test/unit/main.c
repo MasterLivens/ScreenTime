@@ -4,6 +4,8 @@ void SessionTestsRun(void);
 void PolicyTestsRun(void);
 void ModelListTestsRun(void);
 void TokensTestsRun(void);
+void CryptoTestsRun(void);
+void BlobTestsRun(void);
 
 int main(void) {
   printf("=================================\n");
@@ -13,5 +15,7 @@ int main(void) {
   PolicyTestsRun();
   ModelListTestsRun();
   TokensTestsRun();
+  CryptoTestsRun();
+  BlobTestsRun();
   return TtSummary();
 }

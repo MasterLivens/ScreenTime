@@ -87,6 +87,13 @@ function Invoke-CMakeScreenTimeBuild {
     & $Cmake --build $buildDir --target $Target
     if ($LASTEXITCODE -ne 0) { throw "cmake build failed (exit $LASTEXITCODE)" }
 
+    # Also build the core unit tests so `ctest --test-dir build/cmake_<backend>` works.
+    # Building only the app target left st_core_tests missing and ctest reported "Not Run".
+    & $Cmake --build $buildDir --target st_core_tests
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "note: st_core_tests not built (ST_BUILD_TESTS=OFF?) - ctest will skip"
+    }
+
     # Generators put the exe in different places (Ninja: build root, VS: <cfg>\),
     # so locate it instead of hardcoding a path.
     $produced = Get-ChildItem -Path $buildDir -Recurse -Filter "$Target.exe" |

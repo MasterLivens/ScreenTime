@@ -3,7 +3,8 @@
 #ifdef ST_PWDEBUG
 #include "logger.h"
 #endif
-#include <bcrypt.h>
+#include "core/crypto.h"
+#include <bcrypt.h>          /* 只有随机数还在用 CNG（平台层，见 docs/porting/plan.md） */
 #include <strsafe.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,22 +36,15 @@ int PwDerive(const WCHAR *pass, const unsigned char *salt, int saltLen,
     int n = WToUtf8(pass, pwbuf, (int)sizeof(pwbuf));
     if (n <= 0) return 0;
 
-    BCRYPT_ALG_HANDLE hAlg = NULL;
-    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, NULL,
-                                    BCRYPT_ALG_HANDLE_HMAC_FLAG) != 0 || hAlg == NULL) {
-        SecureZeroMemory(pwbuf, sizeof(pwbuf));
-        return 0;
-    }
+    /* PBKDF2-HMAC-SHA256 现在是可移植实现（src/core/crypto.c）。参数一个都没动：
+     * 口令按 UTF-8、盐按原始字节、迭代次数取配置值、输出 32 字节。
+     * 和 CNG 的一致性由 test/run_cfgcompat.ps1 证明（含中文口令）。 */
+    int ok = StPbkdf2Sha256((const unsigned char *)pwbuf, n, salt, saltLen,
+                            iterations > 0 ? iterations : ST_PW_DEFAULT_ITER,
+                            out, 32);
 
-    NTSTATUS st = BCryptDeriveKeyPBKDF2(hAlg,
-                                        (PUCHAR)pwbuf, (ULONG)n,
-                                        (PUCHAR)salt,  (ULONG)saltLen,
-                                        (ULONGLONG)(iterations > 0 ? iterations : ST_PW_DEFAULT_ITER),
-                                        out, 32, 0);
-
-    BCryptCloseAlgorithmProvider(hAlg, 0);
-    SecureZeroMemory(pwbuf, sizeof(pwbuf));
-    return st == 0 ? 1 : 0;
+    StSecureZero(pwbuf, (int)sizeof pwbuf);
+    return ok;
 }
 
 void PwHexEncode(const unsigned char *in, int n, WCHAR *out)
@@ -101,17 +95,16 @@ int PwVerify(const WCHAR *pass, const WCHAR *hexHash, const WCHAR *hexSalt,
         if (saltLen <= 0 || wantLen != 32) return 0;
         if (!PwDerive(pass, salt, saltLen, iterations, got)) return 0;
 
-        unsigned char diff = 0;                 /* 常量时间比较 */
-        for (int i = 0; i < 32; i++) diff |= (unsigned char)(got[i] ^ want[i]);
+        int same = StConstTimeEq(got, want, 32);   /* 常量时间比较 */
 #ifdef ST_PWDEBUG
         {
             WCHAR gotHex[80], wantHex[80];
             PwHexEncode(got, 32, gotHex);
             PwHexEncode(want, 32, wantHex);
-            LogEventW(L"[pwdbg] got=%ls want=%ls match=%d", gotHex, wantHex, (int)diff);
+            LogEventW(L"[pwdbg] got=%ls want=%ls match=%d", gotHex, wantHex, 1 - same);
         }
 #endif
-        return diff == 0 ? 1 : 0;
+        return same;
     }
 
     if (plainFallback && plainFallback[0])

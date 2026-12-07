@@ -30,6 +30,8 @@ add_executable(st_core_tests
   policy_test.c
   model_list_test.c
   tokens_test.c
+  crypto_test.c
+  blob_test.c
 )
 
 # Two entry points, one source of truth:
@@ -43,6 +45,8 @@ else()
     ${ST_ROOT}/src/core/policy.c
     ${ST_ROOT}/src/core/model_list.c
     ${ST_ROOT}/src/core/tokens.c
+    ${ST_ROOT}/src/core/crypto.c
+    ${ST_ROOT}/src/core/blob.c
   )
   target_include_directories(st_core_tests PRIVATE ${ST_ROOT}/src)
   if (NOT MSVC)

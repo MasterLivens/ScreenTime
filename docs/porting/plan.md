@@ -1,9 +1,11 @@
 # ScreenTime 跨平台移植计划（Windows / Linux / macOS）
 
-状态：**P0、P1 已做完**（`src/core/` 拆出来了，三平台单测 + Win32 棘轮进了 CI；根 `CMakeLists.txt` 已是主构建，
-`build.ps1` 退化成包装脚本）。下一个建议是 P3（加解密），因为 `config.dat` 兼容性是最危险的坑。
+状态：**P0、P1、P3（加解密）已做完**（`src/core/` 拆出来了，三平台单测 + Win32 棘轮进了 CI；根
+`CMakeLists.txt` 已是主构建，`build.ps1` 退化成包装脚本；`config.dat` 的加解密换成了 `src/core/crypto.c`
++ `src/core/blob.c` 的可移植实现，和 CNG 字节级对过）。下一个是 P2（路径/时钟/线程/单实例），
+再加一条 P3b（WinHTTP → 可移植 HTTPS）。
 写这份文档的原因：`README.md §10` 那张表说明"Linux 编不过"不是缺 CI，是**没有平台抽象层**
-（`src/` 里 444 处 Win32 引用（棘轮口径，注释剔掉后数）、链接 10 个 Windows 库、零 `#ifdef` 边界）。
+（`src/` 里 421 处 Win32 引用（棘轮口径，注释剔掉后数）、链接 10 个 Windows 库、零 `#ifdef` 边界）。
 这份文档把它拆成可以一步一步做、每一步 CI 都能守住的状态。
 
 已定的三件事（产品侧决策，2026-12-07）：
@@ -87,7 +89,7 @@ typedef struct StPlatform {
 extern const StPlatform* P;    /* 启动时按平台绑定 */
 ```
 
-### Win32 → 目标的映射（现在这 444 处引用的去向）
+### Win32 → 目标的映射（现在这 421 处引用的去向）
 
 | 现在 | 用在哪 | Linux 换成 | macOS 换成 |
 | --- | --- | --- | --- |
@@ -96,7 +98,7 @@ extern const StPlatform* P;    /* 启动时按平台绑定 */
 | `ClipCursor` | 锁屏时钉住鼠标 | `XGrabPointer` | 尽力（`CGWarpMouseCursorPosition`） |
 | `WH_KEYBOARD_LL` / `WH_MOUSE_LL` | 空闲计时、屏蔽快捷键 | X11 record extension / XInput2 | `CGEventTap`（需授权） |
 | `BitBlt` + GDI+ PNG | 截图识别 | `XGetImage` + `stb_image_write`（AWTK 已带） | `CGWindowListCreateImage` |
-| CNG `BCrypt*`（AES-CBC / PBKDF2） | config.dat、家长密码 | **mbedtls（AWTK 自带 `3rd/mbedtls`）** | 同左 |
+| CNG `BCrypt*`（AES-CBC / PBKDF2） | config.dat、家长密码 | **已换掉**：`src/core/crypto.c` 自带一份可移植实现，三平台同一份代码 | 同左 |
 | WinHTTP | 视觉接口、`/models` | libcurl 或 mbedtls HTTPS | 同左 |
 | WASAPI / PDH | 检测视频播放 | PulseAudio sink input 计数 | CoreAudio `kAudioHardwarePropertyDeviceIsAlive` + 电流 |
 | 注册表 Run 键、隐藏属性 | 自启、配置隐藏 | `~/.config/autostart/*.desktop` + `chmod 600` | `~/Library/LaunchAgents` |
@@ -105,8 +107,9 @@ extern const StPlatform* P;    /* 启动时按平台绑定 */
 
 **注意两个坑**（写在这里免得将来踩）：
 1. `config.dat` 的格式**不能变**：AES-256-CBC + PKCS7、PBKDF2 的迭代次数与 salt 编码必须和
-   CNG 版本逐字节一致，否则老用户的家长密码全丢。换 mbedtls 时第一件事是写一个
-   "Windows 加密 → Linux 解密"的往返测试。
+   CNG 版本逐字节一致，否则老用户的家长密码全丢。✅ P3 已做完：没有换 mbedtls，而是
+   在 `src/core/crypto.c` 里自带一份可移植实现（理由见 §3 的 P3 交付清单），
+   往返测试已经有了（`cfgcompat` + `cfg_roundtrip` + Python 金样）。
 2. 空闲判定语义要对齐：Windows 用 `LASTINPUTINFO`（毫秒），X11 用 XScreenSaver 的
    `idletime`（秒）→ 精度差 1000 倍，阈值判断要统一在 `core/session.c` 里做。
 
@@ -119,17 +122,19 @@ extern const StPlatform* P;    /* 启动时按平台绑定 */
 | **P0** ✅已做完 | 把 `session/policy/model_list/tokens` 从 `main.c`/`ui_awtk.c`/`models.c` 里抽到 `src/core/`（只搬纯逻辑，不改行为） | 已新增 `core-tests` job：`test/unit/CMakeLists.txt` + `ctest` 在 ubuntu/macos/windows 都跑；已新增 `tools/win32_ratchet.ps1`（基线 444，只准降）；core 纯净度也被检查（core 里出 windows.h/AWTK/WinMain 就失败） | 已达成：130 项断言三平台绿，UI 行为不变（预览壳重拍图对比过） |
 | **P1** ✅已做完 | 构建改成 CMake 为主（根 `CMakeLists.txt`），`build.ps1` 退化成包装脚本；core 先出 `libst_core.a` | 已做：`st_core` 静态库三平台都能编；`ctest` 在 `build/cmake_*` 里直接跑；app job 现在走的就是 CMake（CI 里 cmake+ninja 从 MSYS2 装）；Linux/macOS 上 app 目标自动关掉并打印原因 | 已达成：Windows 上 `libst_core.a` + `screentime.exe` + `uipreview.exe` + `screentime_launcher.exe` 全出，旧 `-Legacy` 路保留 |
 | **P2** | `platform/common` + `platform/posix`：路径、单调时钟、线程、flock 单实例 | `test/unit` 加路径/时间/文件往返 | 同上 |
-| **P3** | 加解密与 HTTP 换 mbedtls/curl，CNG/WinHTTP 移到 `platform/win32/` | **跨平台加解密往返测试**（Windows 加密的 config.dat 能在 Linux 解开） | config 兼容性有保证 |
+| **P3** ✅已做完（加解密部分） | config.dat / 家长密码的加解密换成可移植实现（`src/core/crypto.c` + `src/core/blob.c`），CNG 只留 `BCryptGenRandom` | 已做：单测（标准向量 + Python 金样，三平台跑）；`test/run_cfgcompat.ps1` 和 CNG 字节级一致 + 双向互解 + 解真实 `config.dat`；`test/run_cfg_roundtrip.ps1` 走产品真路径；这三条都进了 app(windows) job | 已达成：189 项断言绿，Win32 引用 444→421 |
+| **P3b**（剩下） | HTTP：WinHTTP 换成可移植 HTTPS（AWTK 的 `3rd/mbedtls` 或 libcurl），放 `platform/` | 假服务器（本地 http + 自签 https）跑通 `/models` 与识别请求 | 网络层可移植 |
 | **P4** | UI 层去 Win32：窗口位置/置顶/托盘/最小化全走 `platform.h` | ubuntu 上编 `st_ui`（AWTK 已能编）；UI 快照回归（见下） | Linux 出现窗口 |
 | **P5** | 截图 + 视觉接口 | `test/integration`：抓一张屏、断言尺寸非零、PNG 能被解码 | 截图链路可用 |
 | **P6** | 输入监听 + 空闲 + 锁屏：X11（`XGrabKeyboard` + override-redirect 全屏窗）→ Wayland（layer-shell 独占键盘）→ 见 §4 | `test/integration --locked`：在 headless Weston/Cage 里跑锁屏客户端，断言锁屏层存在、按键被吞、超时自动解锁 | 完整功能（含 Wayland） |
 | **P7** | 媒体检测（PulseAudio/CoreAudio） | 单测只测判定逻辑（注入假数据） | 完整功能 |
 | **P8** | 安装/自启/卸载/打包：Windows 保留 Inno；Linux 出 **deb + AppImage**（见 §5）；macOS 出 .app + LaunchAgent | CI 产 artifact 三平台；deb 用 `dpkg -i` 装入容器跑一次；AppImage 用 `--appimage-extract-and-run` 跑一次 | 可交付 |
 
-**移植棘轮（已实现：`tools/win32_ratchet.ps1`，基线 `docs/porting/win32-baseline.txt = 444`）**：
+**移植棘轮（已实现：`tools/win32_ratchet.ps1`，基线 `docs/porting/win32-baseline.txt = 421`）**：
 CI 数 `src\`（剔 `src\core\`、剔注释）里的 Win32 引用，按工作包分组（窗口/托盘 53、路径/线程 224、
-加密 25、HTTP 79、截屏 5、输入/锁屏 12、媒体 11、其他 35），比基线大就 fail；同时检查
+加密 2、HTTP 79、截屏 5、输入/锁屏 12、媒体 11、其他 35），比基线大就 fail；同时检查
 `src\core\` 有没有被 `windows.h`/AWTK/`WinMain`/`__declspec`/`HWND` 污染。
+P3 把加密那 25 处降到 2 处（只剩 `passwd.c` 里取随机数的 `BCryptGenRandom`）。
 
 ```powershell
 powershell -NoProfile -File tools\win32_ratchet.ps1           # 只检查
@@ -192,6 +197,45 @@ powershell -NoProfile -File tools\win32_ratchet.ps1 -Update   # 真少了才收�
 
 **没做（推到 P2/P3）**：`st_core` 当前只有 4 个文件；`src/*.c` 里的 Win32代码仍直接链 `winhttp`/
 `bcrypt`，所以 Linux/macOS 上没有 app 产物——这就是接下来 P2→P3 要拆的东西。
+
+---
+
+## 3.6 P3 交付清单（加解密，已做完的）
+
+先说决定：**不引入 OpenSSL / mbedtls / 每平台一套 CNG，而是在 `src/core/` 里自带一份可移植实现**。
+理由：`config.dat` 要的是“三平台解出来的字节完全一样”，多一套实现就多一处对不上的可能（一个参数
+差就丢用户配置）；自带这份有标准向量 + 金样 + CNG 互操作钉着，也不给 deb/AppImage 增加运行时依赖。
+
+| 文件 | 内容 | 备注 |
+| --- | --- | --- |
+| `src/core/crypto.c/.h` | SHA-256 / HMAC / PBKDF2-HMAC-SHA256 / AES-256-CBC(±PKCS#7) / 常量时间比较 / 安全清零 | 纯 C，无平台头；自己写的表（S盒/逆 S盒从域逆元生成，K 表从立方根生成，不靠胇记忆） |
+| `src/core/blob.c/.h` | `STCF` 容器：`StBlobIsSealed/Header/SealEx/Open` | 盐/IV 由调用者传，密封过程确定性、可测；格式常量 `ST_BLOB_VER=1` `ST_BLOB_ITER=12000` `ST_BLOB_HDR=44` |
+| `src/crypt.c` | 改成只调 `StBlob*`；随机盐/IV 走 `PwRandomSalt` | 不再链 BCrypt 加解密 |
+| `src/passwd.c` | `PwDerive` 调 `StPbkdf2Sha256`，比较调 `StConstTimeEq` | 只剩 `BCryptGenRandom` 一处 CNG（P2 再换成平台层） |
+| `tools/goldencfg.py` | 独立 Python 实现（hashlib PBKDF2 + 自己的 AES），能 `fixture/gen/open` | 金样不是 C 代码自己封的，这样“两边一致”才算数 |
+| `tools/gen_blob_test.py` | 用金样生成 `test/unit/blob_test.c` | 改格式时重新生成，金样长 236 字节（明文 190） |
+| `tools/cfgcompat.c` + `test/run_cfgcompat.ps1` | 仅 Windows：和真 CNG 逐字节对，双向互解，可选 `--file` 解真实 config.dat | 只打印长度和键名，不打印值 |
+| `test/integration/cfg_roundtrip.c` + `test/run_cfg_roundtrip.ps1` | 走产品真路径：`ConfigFinalizePassword/ConfigSave/ConfigLoad/PwVerify` | 全字段往返、口令验证、坏文件退回默认值、老明文迁移返回 2 |
+| `.github/workflows/build.yml` | app(windows) 新增 “Config/crypto gates (P3)” 步骤：`ctest` + `cfgcompat` + `cfg_roundtrip` | 兼容性证明不能只靠手动跑 |
+| `build.ps1` | 除 `screentime` 外还编 `st_core_tests` | 之前 `ctest --test-dir build/cmake_*` 会报 Not Run |
+
+验证过的：
+
+- 单测：`检查 189 项，失败 0 项`（crypto/blob 已接进 `test/unit`、`run_unit.ps1/sh`、CMake）。
+- `cfgcompat`：PBKDF2 五组参数一 一致；两边密封输出 **字节完全相同**；CNG 封的可移植能解、可移植封的 CNG 能解；
+  这台机器真实的 `config.dat`（1132 字节）可移植解开 → 明文 1075 字节、30 个键。
+- `cfg_roundtrip`：19 项全绿（含“改盐一个 bit 必须解不开”、“解不开时用默认值而不是半套配置”）。
+- 两个后端 `out/cmake_gl` / `out/cmake_soft` 重新编译通过；`win32_ratchet` 444→421（已 `-Update`）。
+
+踩到的三个坑（已写进 README §4.3）：
+
+1. CNG 对 PKCS#7 填充很宽松（改过的 blob 也能“解”成乱码），我们严格拒；合法文件两边一致。
+2. CBC 无 MAC → 不能断言“随便篡改必定失败”（只改最后一下填充可能仍合法）。要真完整性得加 HMAC：
+   `ST_BLOB_VER` 升到 2，并且继续能读 v1（**待办**，没开）。
+3. `config.dat` 是隐藏文件，`fopen("wb")` 打不开隐藏文件报 `EACCES`，看着像被占用；另外集成测试
+   脚本必须先删旧 exe 再编译（不然编译失败时跑的是上一个二进制，假成功/假失败都过得了）。
+
+**P3 没做**：WinHTTP 还在（79 处）—— 那是 P3b。
 
 ---
 
@@ -292,12 +336,13 @@ portal 能部分绕，但代价是把锁屏强度降成"用户每次同意"。�
 ## 6. 下一步（建议顺序）
 
 1. ~~**P1**：CMake 为主，先出 `libst_core.a`（三平台）~~ ✅ 已做完（见 §3.5）。
-2. **下一步：P3 提前**（它最危险）：mbedtls 换 CNG + libcurl 换 WinHTTP，第一件事是
-   "Windows 加密的 config.dat 能在 Linux 解开" 的往返测试（参数不一致会丢家长密码）。
-   开头先把 `config.dat` 的 AES-CBC/PBKDF2 参数固定成一个测试向量（写个工具从现有
-   `config.dat` 抽一份存进 `test/fixtures/`），再动代码。
-3. **P2 → P4 → P5**：路径/线程 → UI 去 Win32 → 截图；然后 **P6** 锁屏（X11 先，Wayland 紧跟着）。
-4. **P8** 打包（deb/AppImage）：P4 完成就能出"只有计时+提醒"的 deb，先给自己用。
+2. ~~**P3 提前**（它最危险）：换掉 CNG，先写往返测试~~ ✅ 加解密已做完（见 §3.6）。
+   没拿真实 `config.dat` 做金样（里面是用户数据，不能进仓库），而是用 `tools/goldencfg.py`
+   独立实现生成金样 + `cfgcompat` 直接对 CNG 和真文件跑一次，两个方向都钉住了。
+3. **下一步：P2**（路径/单调时钟/线程/flock 单实例）→ **P3b**（WinHTTP → 可移植 HTTPS）→ **P4 → P5**。
+4. **P6** 锁屏（X11 先，Wayland 紧跟着），**P7** 媒体，**P8** 打包（deb/AppImage）：P4 完成就能出“只有计时+提醒”的 deb，先给自己用。
+5. 容器加 MAC（HMAC-SHA256，`ST_BLOB_VER=2`，仍读 v1）—— 顺手在 P4 前后做都行，但一定要先定
+   “v1 继续可读”这个约束再动。
 
 还没定的小事（不影响开工，想到再说）：
 - Linux 目标发行版里是否包含 Debian 12 / Fedora（影响 deb/rpm 与 Pulse/PipeWire 取舍）；
