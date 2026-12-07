@@ -61,6 +61,13 @@ $flags = @(
     '-I', 'src'
 )
 $flags += $sources
+# Cheap guard for the other half of the seam: window_posix.c is pure C (no OS
+# headers), so gcc on Windows can at least syntax-check it. Without this, a
+# missing #include on the POSIX side only shows up after a CI round trip.
+& $gcc '-fsyntax-only' '-Wall' '-Wextra' '-I' 'src' 'src/platform/posix/window_posix.c' 2>&1 |
+    ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0) { Write-Host '##[error]POSIX window seam syntax check failed'; exit 1 }
+
 $flags += @('-o', 'out/unit/st_core_tests.exe', '-lm', '-lbcrypt', '-lshell32', '-lole32')
 
 $rsp = Join-Path $root 'out/unit/core_tests.rsp'

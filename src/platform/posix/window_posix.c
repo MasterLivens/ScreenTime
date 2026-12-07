@@ -19,6 +19,8 @@
  * 这段代码在所有非 Windows 平台上都会被编译并链接（core-tests 的 Linux/macOS job
  * 就跑在这上面），所以它必须是可编译的、诚实的 0，而不是缺失的符号。
  */
+#include <stddef.h>       /* NULL：这个文件以前只用 return 0，第二刀开始返回 NULL 就得带上 */
+
 #include "platform/window.h"
 
 int StWinHasFeature(int feature)
